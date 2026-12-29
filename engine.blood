@@ -1,7 +1,8 @@
 namespace psync
 
 extern service Mac {
-    fn start(mode: i32) -> i32 = "ps_start"
+    fn start(mode: i32, mapping:[u8]) -> i32 = "ps_start"
+    fn expected(mapping:[u8], fingerprint:[u8]) -> i32 = "ps_expected"
     fn status() -> i32 = "ps_status"
     fn stop() = "ps_stop"
     fn parent() -> i32 = "ps_parent"
@@ -61,6 +62,8 @@ struct Summary {
 
 @derive(std.Json)
 struct Report {
+    mapping: str = ""
+    mode: u64 = 0
     files: u64 = 0
     matches: u64 = 0
     pending: u64 = 0
@@ -397,7 +400,7 @@ fn scan_tree(root: Root,mut r: Report,retry_unstable: bool) -> Tree needs { Mac,
 
 // 0: preview, 1: launch, 2: all approved jobs, 3+i: only approved job i.
 fn run_jobs(jobs: Vec<Job>, mode: u64) -> Report needs { Mac, std.sys.Fs } {
-    let r = Report {}
+    let r = Report { mapping:std.json.encode(jobs),mode }
     let checks: Vec<Recheck> = []
     let seen: Map<str,str> = Map.new()
     let aborted = false

@@ -266,16 +266,29 @@ fn history_view(mut v: ui.View<Msg>, s: State) {
                     text(mut v,"stamp",r.stamp,13.0,ui.FACE_SEMIBOLD,INK)
                     text(mut v,"status",r.status,13.0,ui.FACE_MEDIUM,color)
                     v.space()
-                    text(mut v,"mode",if r.sync { "Sync" } else { "Scan" },12.0,ui.FACE_MEDIUM,if r.sync { BLUE } else { SLATE })
-                    caption(mut v,"duration","${r.duration}s")
+                    if r.previous.is_none() {
+                        text(mut v,"mode",if r.sync { "Sync" } else { "Scan" },12.0,ui.FACE_MEDIUM,if r.sync { BLUE } else { SLATE })
+                        caption(mut v,"duration","${r.duration}s")
+                    }
                 }
-                v.col("source",ui.Box {}) { mut v => lines(mut v,"From   ${r.source}",620.0,SLATE) }
-                v.col("destination",ui.Box {}) { mut v => lines(mut v,"To     ${r.destination}",620.0,SLATE) }
-                v.row("counts", ui.Box { gap:16.0, align:.Center }) { mut v =>
+                if r.previous_source is .Some(before) {
+                    v.col("before",ui.Box {}) { mut v => lines(mut v,"Previous source   $before",620.0,SLATE) }
+                }
+                v.col("source",ui.Box {}) { mut v => lines(mut v,"Source   ${r.source}",620.0,SLATE) }
+                if r.previous is .Some(old) {
+                    v.col("previous",ui.Box {}) { mut v => lines(mut v,"Previous   ${old.path}",620.0,SLATE) }
+                    link(mut v,"open","Open previous location in Finder",.Past(top))
+                }
+                if !r.destination.is_empty() {
+                    v.col("destination",ui.Box {}) { mut v => lines(mut v,"Destination   ${r.destination}",620.0,SLATE) }
+                }
+                if r.previous.is_none() {
+                  v.row("counts", ui.Box { gap:16.0, align:.Center }) { mut v =>
                     caption(mut v,"files","${r.files} files")
                     caption(mut v,"verified","${r.verified} verified")
                     caption(mut v,"copied","${r.copied} copied")
                     text(mut v,"warnings","${r.warnings} warnings",13.0,ui.FACE_MEDIUM,if r.warnings > 0 { AMBER } else { SLATE })
+                  }
                 }
             }
         }

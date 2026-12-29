@@ -216,7 +216,10 @@ fn folder_ui_target(mut v: ui.View<Msg>, s: State, i: u64, k: u64) {
                 }
             }
         }
-        action(mut v,"open","Open in Finder","folder",false,.Open(i,k+1))
+        v.col("controls",ui.Box { gap:8.0 }) { mut v =>
+            action(mut v,"open","Open in Finder","folder",false,.Open(i,k+1))
+            link(mut v,"change","Change location…",.Change(i,k))
+        }
     }
 }
 

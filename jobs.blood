@@ -47,13 +47,13 @@ fn wizard(mut v: ui.View<Msg>,s: State) {
     v.col("form",ui.Box { style,gap:15.0 }) { mut v =>
         let title = match s.step {
             0 => "Which folder should PSync back up?"
-            1 => "Where should these photos go?"
+            1 => "Where should these files go?"
             2 => "When should PSync copy new files?"
             _ => "Review your folders"
         }
         text(mut v,"heading",title,20.0,ui.FACE_SEMIBOLD,INK)
         if s.step == 0 {
-            caption(mut v,"source","Choose a folder of originals, exports or completed catalog backups. Subfolders are included.")
+            caption(mut v,"source","Choose a folder of files to back up. Subfolders are included.")
             if s.draft.is_empty() { action(mut v,"choose","Choose source folder…","folder",true,.Pick(0)) }
         } else if s.step == 1 {
             caption(mut v,"dest","Choose an existing folder on each drive. PSync keeps the source subfolders intact.")
@@ -80,9 +80,10 @@ fn wizard_footer(mut v: ui.View<Msg>,s: State) {
         if s.step > 0 { action(mut v,"back","Back","",false,.Step(s.step-1)) }
         v.space()
         if s.draft.len() > 1 { caption(mut v,"count","Destinations: ${s.draft.len()-1}") }
-        if s.step == 3 { action(mut v,"save","Save & preview","",true,.Save) }
+        if s.blocked is .Some(index) { action(mut v,"retry","Choose again…","folder",true,.Pick(index)) }
+        else if s.step == 3 { action(mut v,"save",if has_changes(s) { "Review changes" } else { "Save & preview" },"",true,.Save) }
         else if (s.step == 0 && !s.draft.is_empty()) || s.draft.len() > 1 {
-            let next = match s.step { 0 => "Destinations", 1 => "Continue to options", _ => "Review job" }
+            let next = match s.step { 0 => "Destinations", 1 => "Continue to options", _ => "Review folders" }
             action(mut v,"next",next,"",true,.Step(s.step+1))
         }
     }
@@ -105,7 +106,7 @@ fn settings(mut v: ui.View<Msg>,s: State) {
     }
     caption(mut v,"stop","Quitting stops all activity. PSync does not install a background service.")
     blue_switch(mut v,"notify","Notify me when scans and backups finish",s.notifications,.Notify)
-    caption(mut v,"version","PSync 0.3    ·    ⌘N  Add folder      ⌘R  Scan      ⌘,  Settings      ⌘Q  Quit")
+    caption(mut v,"version","PSync 0.3.1    ·    ⌘N  Add folder      ⌘R  Scan      ⌘,  Settings      ⌘Q  Quit")
 }
 
 fn activity(mut v: ui.View<Msg>,s: State) {

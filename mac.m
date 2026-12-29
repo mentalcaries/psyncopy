@@ -520,8 +520,24 @@ static size_t format_progress_line(char *out,size_t cap) {
 // ---------------------------------------------------------------------------
 // Worker lifecycle
 
-int ps_start(int mode) {
+static NSString *configuration_id(const char *json,size_t n) {
+    if (!json || !n || n>UINT32_MAX) return nil;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    if (!CC_SHA256(json,(CC_LONG)n,digest)) return nil;
+    return [[NSData dataWithBytes:digest length:sizeof digest] base64EncodedStringWithOptions:0];
+}
+
+int ps_expected(const char *json,size_t n,const char *expected,size_t len) {
     @autoreleasepool {
+        NSString *value=configuration_id(json,n);
+        return value && value.length==len && !memcmp(value.UTF8String,expected,len);
+    }
+}
+
+int ps_start(int mode,const char *json,size_t n) {
+    @autoreleasepool {
+        NSString *expected=configuration_id(json,n);
+        if (!expected) return 0;
         if (worker.running) return 0;
         close_ipc();
         reset_progress();
@@ -547,7 +563,7 @@ int ps_start(int mode) {
         worker.standardInput = [[NSFileHandle alloc] initWithFileDescriptor:lock_fd closeOnDealloc:NO];
         // The child end of the socketpair becomes the worker's stdout.
         worker.standardOutput = [[NSFileHandle alloc] initWithFileDescriptor:sv[1] closeOnDealloc:NO];
-        worker.arguments = @[ @"--worker", @(mode).stringValue, @(getpid()).stringValue ];
+        worker.arguments = @[ @"--worker", @(mode).stringValue, @(getpid()).stringValue, expected ];
         worker.qualityOfService = NSQualityOfServiceUtility;
         NSError *error = nil;
         BOOL ok = [worker launchAndReturnError:&error];

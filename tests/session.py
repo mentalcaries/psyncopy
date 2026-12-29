@@ -4,6 +4,8 @@ Pass an existing mounted directory as the only argument. Only the newly
 created child directory is used for testing. No user configuration is loaded.
 """
 import ctypes
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,6 +30,8 @@ def run(home, conf, expected):
         except subprocess.TimeoutExpired:
             pass
         result = json.loads((conf / f"report-{app.pid}.json").read_text())
+        assert json.loads(result["mapping"])[0]["targets"] == json.loads((conf / "jobs.json").read_text())[0]["targets"]
+        (home / "expected").write_bytes(base64.b64encode(hashlib.sha256(result["mapping"].encode()).digest()))
         latest = json.loads((conf / "history.json").read_text())["entries"][0]
         assert latest["status"] == expected, (latest, result["details"])
         destination = result["summaries"][0]["destinations"][0]
@@ -67,3 +71,31 @@ with tempfile.TemporaryDirectory() as work, tempfile.TemporaryDirectory(
     assert (dst / "1.jpg").read_bytes() == b"independent edit"
     assert (dst / "other.jpg").read_bytes() == b"archive"
     assert len(json.loads((config / "history.json").read_text())["entries"]) == 2
+
+    # Exercise restart with the persisted shape produced by Change & scan.
+    child = dst / "Nested"
+    child.mkdir()
+    # The parent approved the old mapping, but the worker loads a different
+    # approved target. It must refuse the entire operation before copying.
+    (src / "race.txt").write_text("must not be copied")
+    mapping.update(targets=[identify(native, child)])
+    (config / "jobs.json").write_text(json.dumps([mapping]))
+    with (config / "window.lock").open("rb") as lock:
+        worker = subprocess.run(["dist/PSync.app/Contents/MacOS/PSync", "--worker", "2",
+                                 str(os.getpid()), (home / "expected").read_text()],
+                                env=dict(os.environ, HOME=str(home)), stdin=lock, timeout=10)
+        assert worker.returncode == 9, worker.returncode
+    assert not (dst / "race.txt").exists() and not any(child.iterdir())
+    (src / "race.txt").unlink()
+    mapping.update(targets=[identify(native, child)], approved=False)
+    (config / "jobs.json").write_text(json.dumps([mapping]))
+    pending = run(home, config, "Pending")
+    assert pending["pending"] == 6 and pending["verified"] == 0
+    assert not any(child.iterdir())
+    mapping["approved"] = True
+    (config / "jobs.json").write_text(json.dumps([mapping]))
+    nested = run(home, config, "Verified")
+    assert nested["copied"] == nested["verified"] == 6
+    assert all((child / p.name).read_bytes() == p.read_bytes() for p in src.iterdir())
+    assert (dst / "1.jpg").read_bytes() == b"independent edit"
+    assert (dst / "other.jpg").read_bytes() == b"archive"

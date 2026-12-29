@@ -6,7 +6,8 @@ enum Msg {
     Preview, Sync, Approve(u64), Toggle(u64), Tick, Stop, Quit, Next, Back, Pause,
     Open(u64,u64), OpenAll(u64), Pair(u64,u64), Compare(u64), Check(u64), Run(u64),
     More(u64), Edit(u64), Rename(u64), Suspend(u64), Target(u64), Filter(u64),
-    Name(str), SaveName, Notify, ConfirmRemove, Retry
+    Name(str), SaveName, Notify, ConfirmRemove, Retry,
+    Disk(u64), Previous, Change(u64,u64), Past(u64), PairCompare(u64,u64), ConfirmChange
 }
 
 struct State {
@@ -41,10 +42,19 @@ struct State {
     target: u64 = 0
     filter: u64 = 0
     compare_after: bool = false
+    storage: Vec<Volume> = []
+    disk: u64 = 0
+    expanded: bool = false
+    origins: Vec<Option<Root>> = []
+    blocked: Option<u64> = .None
+    direct: bool = false
 }
 
-fn accept(s: State, path: str) -> bool {
-    for item in s.draft { if overlap(path,item.path) { return false } }
+fn accept(s: State, path: str,index:u64) -> bool {
+    if overlap(path,s.dir) { return false }
+    for n in 0..s.draft.len() {
+        if n != index && overlap(path,s.draft[n].path) { return false }
+    }
     for i in 0..s.jobs.len() {
         if s.editing == .Some(i) { continue }
         let j = s.jobs[i]
@@ -69,7 +79,7 @@ fn begin(mut s: State, mode: i32) needs { Mac, std.sys.Clock } {
     s.completion = ""
     s.more = .None
     s.compare_after = false
-    s.busy = Mac.start(mode) == 1
+    s.busy = Mac.start(mode,std.json.encode(s.jobs)) == 1
     s.preview = false
     s.report = Report {}
     s.offset = 0
@@ -89,6 +99,9 @@ fn save(mut s: State) -> bool needs { std.sys.Fs } {
 
 fn reset_form(mut s: State) {
     s.draft.clear()
+    s.origins.clear()
+    s.blocked = .None
+    s.direct = false
     s.step = 0
     s.manual = false
     s.editing = .None
@@ -101,6 +114,7 @@ fn invalidate(mut s: State) {
     s.report = Report {}
     s.completion = ""
     s.more = .None
+    refresh_storage(mut s)
 }
 
 fn open_root(root: Root) -> bool needs { Mac, Desktop } {
@@ -121,6 +135,10 @@ priv fn finder(mut s: State,i: u64,source: bool,all: bool,k: Option<u64>) needs 
 
 fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui.desktop.Host, std.sys.Fs, std.sys.Clock } {
     if s.busy && !(m is .Tick) && !(m is .Stop) && !(m is .Quit) && !(m is .Pause) { return }
+    if (s.page == 11 || s.blocked.is_some()) && !(m is .Clear | .Quit | .Pick(_) | .ConfirmChange) {
+        s.note = "Choose a valid folder or cancel this edit before continuing."
+        return
+    }
     match m {
         .Quit => {
             if s.busy {
@@ -147,9 +165,35 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
         .Next => s.offset += 30
         .Back => { if s.offset >= 30 { s.offset -= 30 } }
         .Clear => {
+            let changed = s.page == 11 || s.blocked.is_some()
             reset_form(mut s)
             s.page = if s.jobs.is_empty() { 0 } else { 4 }
+            s.note = if changed { "Change cancelled. The original locations are still configured." } else { "" }
+        }
+        .Disk(n) => {
+            if n >= s.storage.len() { return }
+            reset_form(mut s)
+            s.disk = n
+            s.page = 10
+            s.expanded = false
+            s.offset = 0
             s.note = ""
+        }
+        .Previous => s.expanded = !s.expanded
+        .Past(n) => {
+            if n < s.history.len() && s.history[n].previous is .Some(root) {
+                s.note = if open_root(root) { "" } else { "Previous location is offline or has changed identity." }
+            }
+        }
+        .PairCompare(i,k) => {
+            if i >= s.jobs.len() || k >= s.jobs[i].targets.len() { return }
+            s.selected = i
+            s.target = k
+            s.offset = 0
+            s.filter = 0
+            s.note = ""
+            if !s.preview { begin(mut s,0); s.compare_after = true }
+            else { s.page = 6 }
         }
         .Open(i,k) => {
             if k == 0 { finder(mut s,i,true,false,.None) }
@@ -163,7 +207,7 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
         .Compare(i) | .Check(i) => {
             if i >= s.jobs.len() { return }
             s.selected = i
-            s.target = 0
+            if !(m is .Check(_)) { s.target = 0 }
             s.filter = 0
             s.offset = 0
             s.note = ""
@@ -196,13 +240,18 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
         }
         .Edit(i) => {
             if i >= s.jobs.len() { return }
-            reset_form(mut s)
-            s.editing = .Some(i)
-            s.draft.push(s.jobs[i].source.clone())
-            for d in s.jobs[i].targets { s.draft.push(d.clone()) }
-            s.manual = s.jobs[i].manual ?? false
+            load_edit(mut s,i)
             s.page = 1
             s.note = "Saving changes requires a new preview and approval."
+        }
+        .Change(i,k) => {
+            if i >= s.jobs.len() || k >= s.jobs[i].targets.len() { return }
+            load_edit(mut s,i)
+            s.direct = true
+            s.target = k
+            s.selected = i
+            if !pick_folder(mut s,k+1) && s.blocked.is_none() { reset_form(mut s); return }
+            s.page = 11
         }
         .Rename(i) => {
             if i >= s.jobs.len() { return }
@@ -227,51 +276,23 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
         .Step(i) => { s.step = i; s.note = "" }
         .Manual => s.manual = !s.manual
         .Drop(i) => {
-            if i > 0 && i < s.draft.len() { let _ = s.draft.remove(i) ?? { return } }
+            if i > 0 && i < s.draft.len() {
+                let _ = s.draft.remove(i) ?? { return }
+                let _ = s.origins.remove(i) ?? { return }
+            }
         }
         .Pick(index) => {
-            let source = index == 0
-            let opts = ui.desktop.OpenFileOptions {
-                can_choose_files: false, can_choose_directories: true
-                prompt: .Some(if source { "Choose source" } else { "Choose destination" })
-            }
-            let .Ok(choice) = try ui.desktop.open_files(opts) else {
-                s.note = "Folder picker unavailable."
-                return
-            }
-            let .Some(paths) = choice else { return }
-            if paths.is_empty() { return }
-            let .Ok(path) = try std.path.resolve(paths[0]) else {
-                s.note = "Unable to resolve the selected folder."
-                return
-            }
-            let same = index < s.draft.len() && s.draft[index].path == path
-            if (!same && !accept(s,path)) || overlap(path,s.dir) {
-                s.note = "Choose a separate folder outside existing jobs and PSync data."
-                return
-            }
-            let id = identity(path)
-            if id.is_empty() {
-                s.note = "Cannot identify this volume. Check the connection and permissions."
-                return
-            }
-            if index < s.draft.len() { s.draft[index] = Root { path, id } }
-            else { s.draft.push(Root { path, id }) }
-            if source { s.step = 1 }
-            s.note = ""
+            if s.blocked is .Some(n) && index != n { s.note = "Retry the rejected selection or cancel."; return }
+            let _ = pick_folder(mut s,index)
         }
-        .Save => {
-            if s.draft.len() < 2 { return }
-            let prev = s.jobs.clone()
-            let job = Job { source: s.draft[0].clone(), targets: s.draft.slice(1,s.draft.len()), manual: .Some(s.manual) }
-            if s.editing is .Some(i) {
-                if i >= s.jobs.len() { return }
-                job.name = s.jobs[i].name.clone()
-                s.jobs[i] = move job
-            } else { s.jobs.push(move job) }
-            if !save(mut s) { s.jobs = move prev; return }
+        .Save | .ConfirmChange => {
+            if s.blocked.is_some() || s.draft.len() < 2 { return }
+            if m is .Save && has_changes(s) { s.page = 11; s.note = ""; return }
+            if !commit_draft(mut s) { return }
+            let warning = s.note.clone()
             reset_form(mut s)
             begin(mut s,0)
+            if !warning.is_empty() { s.note = warning.clone() }
         }
         .Remove(i) => {
             if i >= s.jobs.len() { return }
@@ -336,6 +357,7 @@ fn launch(dir: str, jobs: Vec<Job>) -> u8 needs { Mac, Desktop, std.sys.Clock, s
             s.verified = log.verified.clone()
         } else { s.history_ok = false }
     }
+    refresh_storage(mut s)
     if s.jobs.is_empty() { s.page = 1 } else { begin(mut s,1) }
     let runner = ui.app.Runner.open<u64,Msg>()
     defer runner.close()
@@ -355,7 +377,8 @@ pub fn main() -> u8 {
             if (try std.sys.Fs.make_dir_all(dir)).is_err() { return 2 }
             let file = "$dir/jobs.json"
             let args = std.os.args()
-            let worker = args.len() == 3 && args[0] == "--worker"
+            let worker = !args.is_empty() && args[0] == "--worker"
+            if worker && args.len() != 4 { return 4 }
             if !worker && Mac.lock("$dir/window.lock") == 0 { return 6 }
             let jobs: Vec<Job> = []
             if std.sys.Fs.exists(file) ?? true {
@@ -366,6 +389,7 @@ pub fn main() -> u8 {
             if worker {
                 let parent = Mac.parent()
                 if parent <= 1 || args[2] != "$parent" { return 4 }
+                if Mac.expected(std.json.encode(jobs),args[3]) != 1 { return 9 }
                 let result = run_jobs(jobs,std.num.parse_u64(args[1]) ?? 0)
                 let path = "$dir/report-$parent.json"
                 if (try std.sys.write_text(path,std.json.encode(result))).is_err() { return 5 }

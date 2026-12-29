@@ -13,6 +13,8 @@ struct Record {
     stamp: str, source: str, destination: str, status: str
     files: u64, verified: u64, copied: u64, warnings: u64
     duration: u64, sync: bool
+    @std.Json(omit_empty) previous: Option<Root> = .None
+    @std.Json(omit_empty) previous_source: Option<str> = .None
 }
 
 @derive(std.Json)
@@ -200,28 +202,37 @@ fn make_records(mut s: State,stamp: str,interrupted: str) {
     s.history = move rows
 }
 
+fn timestamp() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    if (try std.time.local(now)) is .Ok(local) {
+        std.time.format_civil(local,"%Y-%m-%d %H:%M:%S")
+    } else { std.time.format_rfc3339(now) }
+}
+
+fn save_history(mut s:State) needs { std.sys.Fs } {
+    if !s.history_ok {
+        s.note = "History could not be read. Existing records were preserved."
+        return
+    }
+    let log = Logbook { entries:s.history.clone(),verified:s.verified.clone() }
+    if (try std.sys.write_text("${s.dir}/history.json",std.json.encode(log))).is_err() {
+        s.note = "Could not save backup history."
+    }
+}
+
 fn finish(mut s: State,interrupted: str) needs { std.sys.Fs, std.sys.Clock, Desktop } {
     s.busy = false
     s.paused = false
     s.duration = (std.sys.Clock.now()-s.started)/1000000000
-    let now = std.sys.Clock.wall()
-    let stamp = if (try std.time.local(now)) is .Ok(local) {
-        std.time.format_civil(local,"%Y-%m-%d %H:%M:%S")
-    } else { std.time.format_rfc3339(now) }
+    let stamp = timestamp()
     s.scanned = stamp.clone()
     s.preview = interrupted.is_empty()
     s.completion = if s.preview { outcome(s) } else { interrupted.clone() }
     s.note = ""
     if s.notifications { Desktop.notify(completion_notice(s)) }
     make_records(mut s,stamp,interrupted)
-    if !s.history_ok {
-        s.note = "History could not be read. Existing records were preserved."
-    } else {
-        let log = Logbook { entries:s.history.clone(),verified:s.verified.clone() }
-        if (try std.sys.write_text("${s.dir}/history.json",std.json.encode(log))).is_err() {
-            s.note = "Could not save backup history."
-        }
-    }
+    save_history(mut s)
+    refresh_storage(mut s)
     let errors = if !s.preview || s.report.incomplete { std.num.max(s.report.warnings,1) } else { s.report.warnings }
     Desktop.badge(std.num.min(errors,999).to_i32())
     if s.compare_after && s.preview { s.page = 6 }
@@ -245,7 +256,10 @@ fn tick(mut s: State) needs { Mac, Desktop, std.sys.Fs, std.sys.Clock } {
         finish(mut s,"Report unavailable")
         return
     }
-    if report.summaries.len() != s.jobs.len() { finish(mut s,"Incomplete report"); return }
+    if report.summaries.len() != s.jobs.len() || report.mapping != std.json.encode(s.jobs) || report.mode != s.mode {
+        finish(mut s,"Configuration changed · Scan again")
+        return
+    }
     s.report = move report
     finish(mut s,"")
 }

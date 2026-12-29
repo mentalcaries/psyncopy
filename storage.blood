@@ -1,0 +1,272 @@
+namespace psync
+
+// Prefer the worker's mount point (including custom network mounts).
+// A disconnected standard macOS volume can still be grouped by path.
+fn storage_mount(volumes: Vec<Volume>,path: str) -> str {
+    let mount = "/"
+    if path.starts_with("/Volumes/") {
+        let parts = path.split("/")
+        if parts.len() > 2 && !parts[2].is_empty() { mount = "/Volumes/${parts[2]}" }
+    }
+    for d in volumes {
+        if d.path.len() > mount.len() && (path == d.path || path.starts_with("${d.path}/")) {
+            mount = d.path.clone()
+        }
+    }
+    move mount
+}
+
+fn storage_add(mut disks: Vec<Volume>,volumes: Vec<Volume>,path: str) {
+    if path.is_empty() { return }
+    let mount = storage_mount(volumes,path)
+    for d in disks { if d.path == mount { return } }
+    let kind = if mount == "/" { 0 } else { 1 }
+    disks.push(Volume { path:mount,kind,total:0,free:0 })
+}
+
+fn refresh_storage(mut s: State) {
+    let disks = s.report.volumes.clone()
+    for j in s.jobs {
+        storage_add(mut disks,s.report.volumes,j.source.path)
+        for t in j.targets { storage_add(mut disks,s.report.volumes,t.path) }
+    }
+    for r in s.history {
+        storage_add(mut disks,s.report.volumes,r.source)
+        storage_add(mut disks,s.report.volumes,r.destination)
+        if r.previous is .Some(old) { storage_add(mut disks,s.report.volumes,old.path) }
+    }
+    let selected: u64 = 0
+    if s.disk < s.storage.len() {
+        for i in 0..disks.len() {
+            if disks[i].path == s.storage[s.disk].path { selected = i; break }
+        }
+    }
+    s.disk = selected
+    s.storage = move disks
+}
+
+fn storage_kind(d: Volume) -> str {
+    match d.kind {
+        0 => "Internal storage"
+        2 => "Network storage"
+        3 => "External  ·  exFAT"
+        _ => "External storage"
+    }
+}
+
+fn storage_status(s: State,d: Volume) -> str {
+    for mounted in s.report.volumes { if mounted.path == d.path { return "Online" } }
+    if !s.preview { return "Not checked" }
+    let configured = false
+    for i in 0..s.jobs.len() {
+        let j = s.jobs[i]
+        if j.suspended ?? false { continue }
+        if storage_mount(s.report.volumes,j.source.path) == d.path { configured = true }
+        for k in 0..j.targets.len() {
+            if storage_mount(s.report.volumes,j.targets[k].path) != d.path { continue }
+            configured = true
+            // An unavailable source can leave targets checked without capacity.
+            if i < s.report.summaries.len() && k < s.report.summaries[i].destinations.len() &&
+                s.report.summaries[i].destinations[k].online { return "Online" }
+        }
+    }
+    if configured && d.kind != 0 { return "Offline" }
+    "Not checked"
+}
+
+fn storage_color(s: State,d: Volume) -> u32 {
+    match storage_status(s,d) {
+        "Online" => 0x19b782
+        "Offline" => AMBER
+        _ => 0x9aa9bc
+    }
+}
+
+fn storage_sidebar(mut v: ui.View<Msg>,s: State) {
+    if s.storage.is_empty() { return }
+    v.col("devices",ui.Box { pad:ui.Insets.xy(0.0,20.0),gap:3.0 }) { mut v =>
+        v.row("heading",ui.Box { pad:ui.Insets.xy(12.0,5.0) }) { mut v =>
+            text(mut v,"head","Storage",12.0,ui.FACE_SEMIBOLD,SLATE)
+        }
+        for i in 0..s.storage.len() {
+            let d = s.storage[i]
+            let active = s.page == 10 && s.disk == i
+            let style = v.style(ui.Style {
+                bg:.Some(rgb(if active { 0xc8defb } else { 0xe6eef9 }))
+                hover_bg:.Some(rgb(0xd5e4f7)),radius:9.0,pad:ui.Insets.xy(12.0,0.0)
+            })
+            v.row("disk$i",ui.Box { style,h:.Fixed(38.0),align:.Center,gap:10.0 }) { mut v =>
+                v.on_click(.Disk(i))
+                symbol(mut v,"device",device(d),18.0,if active { BLUE } else { 0x47729f })
+                let name = ink(mut v,14.0,ui.FACE_MEDIUM,if active { BLUE } else { 0x31455e })
+                v.text_box("name",volume_name(d),.Fill,.Hug,name)
+                dot(mut v,storage_color(s,d))
+            }
+        }
+    }
+}
+
+fn storage_capacity(mut v: ui.View<Msg>,s: State,d: Volume) {
+    if d.total == 0 {
+        let status = storage_status(s,d)
+        caption(mut v,"capacity",if status == "Online" { "Capacity unavailable" } else { status.clone() })
+        return
+    }
+    let free = std.num.min(d.free,d.total).to_f32()/d.total.to_f32()
+    let cols: [ui.GridTrack;2] = [.Fr(std.num.max(0.001,1.0-free)),.Fr(std.num.max(0.001,free))]
+    v.grid("bar",ui.Box { h:.Fixed(6.0) },cols) { mut v =>
+        v.rect("used",ui.Box { h:.Fixed(6.0),style:v.style(ui.Style { bg:.Some(rgb(0x378cf6)),radius:3.0 }) })
+        v.rect("free",ui.Box { h:.Fixed(6.0),style:v.style(ui.Style { bg:.Some(rgb(0xe9eef5)),radius:3.0 }) })
+    }
+    v.row("capacity",ui.Box { align:.Center }) { mut v =>
+        text(mut v,"free","${capacity(d.free)} free",12.0,ui.FACE_MEDIUM,INK)
+        v.space()
+        caption(mut v,"total",capacity(d.total))
+    }
+}
+
+fn storage_pair(mut v: ui.View<Msg>,s: State,i: u64,k: u64) {
+    let j = s.jobs[i]
+    let status = folder_ui_target_status(s,i,k)
+    let stamp = last_verified(s,i,k)
+    v.col("target$k",ui.Box { gap:8.0 }) { mut v =>
+        ui.kit.divider_h(mut v,"divider",.Light)
+        v.row("heading",ui.Box { align:.Center,gap:10.0 }) { mut v =>
+            text(mut v,"role","Destination ${k+1}",14.0,ui.FACE_SEMIBOLD,INK)
+            text(mut v,"status",status.label,13.0,ui.FACE_MEDIUM,status.color)
+            v.space()
+            caption(mut v,"verified",if stamp.is_empty() { "No verification recorded" } else { "Last verified $stamp" })
+        }
+        lines(mut v,j.targets[k].path,640.0,SLATE)
+        v.row("actions",ui.Box { align:.Center,gap:18.0 }) { mut v =>
+            link(mut v,"open","Open in Finder",.Open(i,k+1))
+            link(mut v,"compare","Compare",.PairCompare(i,k))
+            link(mut v,"change","Change destination…",.Change(i,k))
+        }
+    }
+}
+
+fn storage_job(mut v: ui.View<Msg>,s: State,d: Volume,i: u64) -> bool {
+    let j = s.jobs[i]
+    let source = storage_mount(s.report.volumes,j.source.path) == d.path
+    let targets: Vec<u64> = []
+    for k in 0..j.targets.len() {
+        if source || storage_mount(s.report.volumes,j.targets[k].path) == d.path { targets.push(k) }
+    }
+    if !source && targets.is_empty() { return false }
+    let style = panel(mut v,WHITE,LINE,18.0)
+    v.col("job$i",ui.Box { style,gap:10.0 }) { mut v =>
+        v.row("heading",ui.Box { gap:12.0,align:.Center }) { mut v =>
+            symbol(mut v,"folder","folder.fill",25.0,0x329cf4)
+            v.text_box("name",job_name(j),.Fill,.Hug,ink(mut v,16.0,ui.FACE_SEMIBOLD,INK))
+            if j.suspended ?? false { caption(mut v,"paused","Paused") }
+            else if j.approved {
+                let scope = if j.targets.len() > 1 { "Sync all ${j.targets.len()} destinations" } else { "Sync folder" }
+                action(mut v,"sync",scope,"arrow.left.arrow.right",false,.Run(i))
+            }
+            else { link(mut v,"manage","Preview only · Manage",.Page(4)) }
+        }
+        v.row("source",ui.Box { align:.Center,gap:14.0 }) { mut v =>
+            text(mut v,"role","Source",14.0,ui.FACE_SEMIBOLD,INK)
+            link(mut v,"open","Open in Finder",.Open(i,0))
+        }
+        lines(mut v,j.source.path,640.0,SLATE)
+        for k in targets { storage_pair(mut v,s,i,k) }
+    }
+    true
+}
+
+fn storage_previous(mut v: ui.View<Msg>,s: State,d: Volume) {
+    let entries: Vec<u64> = []
+    for n in 0..s.history.len() {
+        let r = s.history[n]
+        let .Some(old) = r.previous else { continue }
+        if storage_mount(s.report.volumes,old.path) == d.path ||
+            storage_mount(s.report.volumes,r.source) == d.path ||
+            (!r.destination.is_empty() && storage_mount(s.report.volumes,r.destination) == d.path) {
+            entries.push(n)
+        }
+    }
+    if entries.is_empty() { return }
+    let style = panel(mut v,WHITE,LINE,16.0)
+    v.col("previous",ui.Box { style,gap:12.0 }) { mut v =>
+        v.row("toggle",ui.Box { gap:9.0,align:.Center }) { mut v =>
+            v.on_click(.Previous)
+            symbol(mut v,"arrow",if s.expanded { "chevron.down" } else { "chevron.right" },14.0,BLUE)
+            text(mut v,"title","Previous locations (${entries.len()})",15.0,ui.FACE_SEMIBOLD,INK)
+        }
+        if s.expanded {
+            for n in entries {
+                let r = s.history[n]
+                let .Some(old) = r.previous else { continue }
+                v.col("past$n",ui.Box { gap:6.0 }) { mut v =>
+                    ui.kit.divider_h(mut v,"line",.Light)
+                    v.row("heading",ui.Box { align:.Center }) { mut v =>
+                        caption(mut v,"stamp","${r.status}  ·  ${r.stamp}")
+                        v.space()
+                        link(mut v,"open","Open previous in Finder",.Past(n))
+                    }
+                    lines(mut v,"Previous: ${old.path}",640.0,INK)
+                    if !r.destination.is_empty() {
+                        v.col("new",ui.Box {}) { mut v => lines(mut v,"New: ${r.destination}",640.0,SLATE) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn storage_view(mut v: ui.View<Msg>,s: State) {
+    if s.disk >= s.storage.len() { caption(mut v,"empty","No storage selected."); return }
+    let d = s.storage[s.disk]
+    let style = panel(mut v,WHITE,LINE,18.0)
+    v.col("device",ui.Box { style,gap:12.0 }) { mut v =>
+        v.row("header",ui.Box { align:.Center,gap:12.0 }) { mut v =>
+            symbol(mut v,"device",device(d),36.0,BLUE)
+            v.col("info",ui.Box { gap:3.0 }) { mut v =>
+                v.text_box("name",volume_name(d),.Fill,.Hug,ink(mut v,19.0,ui.FACE_SEMIBOLD,INK))
+                caption(mut v,"type",storage_kind(d))
+            }
+            dot(mut v,storage_color(s,d))
+            caption(mut v,"state",storage_status(s,d))
+        }
+        lines(mut v,d.path,640.0,SLATE)
+        if d.total > 0 { storage_capacity(mut v,s,d) }
+        else { caption(mut v,"missing","Capacity unavailable") }
+    }
+    text(mut v,"folders","Synced Folders",17.0,ui.FACE_SEMIBOLD,INK)
+    let found = false
+    for i in 0..s.jobs.len() { if storage_job(mut v,s,d,i) { found = true } }
+    if !found {
+        caption(mut v,"empty","No folders are currently configured on this device.")
+        link(mut v,"history","View history",.Page(7))
+    }
+    storage_previous(mut v,s,d)
+}
+
+test "storage retains offline and former destinations and follows selection across scans" {
+    let s = State { dir:"",jobs:[Job {
+        source:Root { path:"/Users/me/Work",id:"src" }
+        targets:[Root { path:"/Volumes/Work/Copy",id:"dst" }]
+    }] }
+    s.history.push(Record {
+        source:"/Users/me/Work",destination:"/Volumes/Work/Copy",stamp:"then",status:"Destination changed"
+        previous:.Some(Root { path:"/Volumes/Work Old",id:"old" })
+        files:0,verified:0,copied:0,warnings:0,duration:0,sync:false
+    })
+    refresh_storage(mut s)
+    assert s.storage.len() == 3
+    assert s.storage[2].path == "/Volumes/Work Old"
+    assert storage_status(s,s.storage[1]) == "Not checked"
+    s.disk = 1
+    s.preview = true
+    s.report.volumes.push(Volume { path:"/Volumes/Work",kind:2,total:100,free:35 })
+    refresh_storage(mut s)
+    assert s.disk == 0 && s.storage[0].free == 35
+    assert storage_status(s,s.storage[0]) == "Online"
+    s.report.volumes.clear()
+    refresh_storage(mut s)
+    assert s.disk == 1 && s.storage[1].total == 0
+    assert storage_status(s,s.storage[1]) == "Offline"
+    assert storage_status(s,s.storage[2]) == "Not checked"
+}

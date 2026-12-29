@@ -1,0 +1,82 @@
+namespace psync
+
+test "replace a destination with its child, persist, preview, approve and preserve originals" {
+    provide { std.sys.Host, Mac } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let config = fixture(temp.join("config")?)?
+        let source = fixture(temp.join("source")?)?
+        let parent = fixture(temp.join("backup")?)?
+        let child = fixture("${parent.path}/nested")?
+        std.sys.write_text("${source.path}/project.txt","original")?
+        let s = State { dir:config.path.clone(),preview:true,mode:2,
+            jobs:[Job { source:source.clone(),targets:[parent.clone()],approved:true,name:.Some("Work"),manual:.Some(true) }] }
+        s.report = run_jobs(s.jobs,2)
+        assert summary_status(s,0) == "Verified"
+        make_records(mut s,"before","")
+        let old_report = s.report.mapping.clone()
+        load_edit(mut s,0)
+        s.direct = true
+        assert select_root(mut s,1,child.path)
+        assert has_changes(s)
+        assert commit_draft(mut s)
+        assert !s.preview && s.report.summaries.is_empty()
+        assert last_verified(s,0,0).is_empty()
+        let saved = std.json.decode<Vec<Job>>(std.sys.Fs.read_text("${config.path}/jobs.json")?)?
+        assert std.json.encode(saved) != old_report
+        assert !saved[0].approved && (saved[0].manual ?? false)
+        assert job_name(saved[0]) == "Work"
+        assert same_root(saved[0].targets[0],child)
+        let log = std.json.decode<Logbook>(std.sys.Fs.read_text("${config.path}/history.json")?)?
+        assert log.entries[0].previous is .Some(old) && same_root(old,parent)
+        assert log.entries[0].destination == child.path
+        let preview = run_jobs(saved,1)
+        assert preview.pending == 1 && preview.copied == 0
+        assert !std.sys.Fs.exists("${child.path}/project.txt")?
+        saved[0].approved = true
+        let done = run_jobs(saved,3)
+        assert done.copied == 1 && done.summaries[0].destinations[0].verified == 1
+        assert std.sys.Fs.read_text("${parent.path}/project.txt")? == "original"
+        assert std.sys.Fs.read_text("${child.path}/project.txt")? == "original"
+        load_edit(mut s,0)
+        let replacement_source = fixture(temp.join("new-source")?)?
+        assert select_root(mut s,0,replacement_source.path)
+        assert select_root(mut s,1,parent.path)
+        assert commit_draft(mut s)
+        assert same_root(s.jobs[0].targets[0],parent)
+        let updated = std.json.decode<Logbook>(std.sys.Fs.read_text("${config.path}/history.json")?)?
+        assert updated.entries[0].previous_source == .Some(source.path.clone())
+        assert updated.entries[0].source == replacement_source.path
+        assert updated.entries[0].previous is .Some(prior) && same_root(prior,child)
+    }
+}
+
+test "failed or overlapping picks cannot silently save an old mapping" {
+    provide { std.sys.Host,Mac } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cfg = fixture(temp.join("config")?)?
+        let src = fixture(temp.join("source")?)?
+        let a = fixture(temp.join("disk")?)?
+        let b = fixture(temp.join("other")?)?
+        let c = fixture(temp.join("separate")?)?
+        let d = fixture(temp.join("archive")?)?
+        let s = State { dir:cfg.path.clone(),jobs:[
+            Job { source:src.clone(),targets:[a.clone(),b.clone()],approved:true },
+            Job { source:c.clone(),targets:[d.clone()] }
+        ] }
+        load_edit(mut s,0)
+        for root in [src,b,c,d,cfg] {
+            assert !select_root(mut s,1,"${root.path}/nested")
+            assert s.blocked == .Some(1)
+            assert !commit_draft(mut s)
+            assert same_root(s.jobs[0].targets[0],a)
+        }
+        assert !select_root(mut s,1,"${a.path}/missing")
+        let valid = fixture("${a.path}/selected")?
+        assert select_root(mut s,1,valid.path)
+        std.sys.Fs.remove(valid.path)?
+        assert !commit_draft(mut s)
+        assert same_root(s.jobs[0].targets[0],a)
+    }
+}

@@ -1,0 +1,156 @@
+namespace psync
+
+fn load_edit(mut s:State,i:u64) {
+    reset_form(mut s)
+    s.editing = .Some(i)
+    s.draft.push(s.jobs[i].source.clone())
+    s.origins.push(.Some(s.jobs[i].source.clone()))
+    for d in s.jobs[i].targets {
+        s.draft.push(d.clone())
+        s.origins.push(.Some(d.clone()))
+    }
+    s.manual = s.jobs[i].manual ?? false
+}
+
+fn select_root(mut s:State,index:u64,path:str) -> bool needs { Mac } {
+    s.blocked = .Some(index)
+    if index > s.draft.len() || !accept(s,path,index) {
+        s.note = "Selection rejected. Choose a folder separate from other locations and PSync data."
+        return false
+    }
+    let id = identity(path)
+    if id.is_empty() {
+        s.note = "Cannot identify this folder. Check its connection and permissions, then choose again."
+        return false
+    }
+    let root = Root { path:path.clone(),id }
+    if index < s.draft.len() { s.draft[index] = move root }
+    else { s.draft.push(move root); s.origins.push(.None) }
+    s.blocked = .None
+    if index == 0 { s.step = 1 }
+    s.note = ""
+    true
+}
+
+fn pick_folder(mut s:State,index:u64) -> bool needs { Mac,ui.desktop.Host,std.sys.Fs } {
+    let opts = ui.desktop.OpenFileOptions {
+        can_choose_files:false,can_choose_directories:true
+        prompt:.Some(if index == 0 { "Choose source" } else { "Choose destination" })
+    }
+    let .Ok(choice) = try ui.desktop.open_files(opts) else {
+        s.blocked = .Some(index)
+        s.note = "Folder picker unavailable. Retry or cancel."
+        return false
+    }
+    let .Some(paths) = choice else { return false }
+    if paths.is_empty() { return false }
+    let .Ok(path) = try std.path.resolve(paths[0]) else {
+        s.blocked = .Some(index)
+        s.note = "Unable to resolve the selected folder. Retry or cancel."
+        return false
+    }
+    select_root(mut s,index,path)
+}
+
+fn same_root(a:Root,b:Root) -> bool { a.path == b.path && a.id == b.id }
+
+fn has_changes(s:State) -> bool {
+    if s.editing is .Some(i) {
+        if s.jobs[i].targets.len()+1 != s.draft.len() { return true }
+        for n in 1..s.draft.len() {
+            if !same_root(s.jobs[i].targets[n-1],s.draft[n]) { return true }
+        }
+    }
+    false
+}
+
+// Track row origins separately: removing a destination must not make
+// every subsequent target look like a replacement.
+fn replacement(s:State,old:Root) -> Option<u64> {
+    for n in 1..s.draft.len() {
+        if same_root(old,s.draft[n]) { return .None }
+    }
+    for n in 1..s.origins.len() {
+        if s.origins[n] is .Some(origin) && same_root(old,origin) { return .Some(n) }
+    }
+    .Some(0)
+}
+
+fn record_changes(mut s:State,old:Job,stamp:str) {
+    let records:Vec<Record> = []
+    for root in old.targets {
+        let .Some(n) = replacement(s,root) else { continue }
+        records.push(Record {
+            stamp:stamp.clone(),source:s.draft[0].path.clone(),previous:.Some(root.clone())
+            previous_source:if same_root(old.source,s.draft[0]) { .None } else { .Some(old.source.path.clone()) }
+            destination:if n == 0 { "" } else { s.draft[n].path.clone() }
+            status:if n == 0 { "Destination removed" } else { "Destination changed" }
+            files:0,verified:0,copied:0,warnings:0,duration:0,sync:false
+        })
+    }
+    if records.is_empty() { return }
+    for r in s.history {
+        if records.len() >= 2000 { break }
+        records.push(r.clone())
+    }
+    s.history = move records
+}
+
+fn commit_draft(mut s:State) -> bool needs { Mac,std.sys.Fs,std.sys.Clock } {
+    if s.blocked.is_some() || s.draft.len() < 2 || s.origins.len() != s.draft.len() { return false }
+    if s.direct && !has_changes(s) { s.note = "Choose a different destination or cancel."; return false }
+    for n in 0..s.draft.len() {
+        let root = s.draft[n]
+        if !accept(s,root.path,n) { s.note = "Overlapping locations. Changes were not saved."; return false }
+        if s.origins[n] is .Some(old) && same_root(root,old) { continue }
+        if !online(root) { s.note = "Selected folder changed or went offline. Reconnect it or cancel."; return false }
+    }
+    let prev = s.jobs.clone()
+    let job = Job { source:s.draft[0].clone(),targets:s.draft.slice(1,s.draft.len()),manual:.Some(s.manual) }
+    if s.editing is .Some(i) {
+        if i >= s.jobs.len() { return false }
+        job.name = s.jobs[i].name.clone()
+        job.suspended = s.jobs[i].suspended
+        s.jobs[i] = move job
+    } else { s.jobs.push(move job) }
+    if !save(mut s) { s.jobs = move prev; return false }
+    s.note = ""
+    if s.editing is .Some(i) {
+        record_changes(mut s,prev[i],timestamp())
+        save_history(mut s)
+    }
+    invalidate(mut s)
+    true
+}
+
+fn change_view(mut v:ui.View<Msg>,s:State) {
+    let .Some(i) = s.editing else { return }
+    let style = panel(mut v,WHITE,LINE,18.0)
+    v.col("change",ui.Box { style,gap:14.0 }) { mut v =>
+        text(mut v,"label",job_name(s.jobs[i]),18.0,ui.FACE_SEMIBOLD,INK)
+        for k in 0..s.jobs[i].targets.len() {
+            let old = s.jobs[i].targets[k]
+            if replacement(s,old).is_none() && !(s.direct && s.target == k) { continue }
+            v.col("old$k",ui.Box { gap:4.0 }) { mut v =>
+                caption(mut v,"label","Previous destination ${k+1}")
+                lines(mut v,old.path,610.0,SLATE)
+            }
+        }
+        if s.blocked.is_none() {
+            for n in 1..s.draft.len() {
+                if s.direct && n != s.target+1 { continue }
+                v.col("new$n",ui.Box { gap:4.0 }) { mut v =>
+                    caption(mut v,"label","Proposed destination $n")
+                    lines(mut v,s.draft[n].path,610.0,INK)
+                }
+            }
+        }
+        if s.direct { link(mut v,"pick","Choose another folder…",.Pick(s.target+1)) }
+        ui.kit.divider_h(mut v,"divider",.Light)
+        lines(mut v,"Existing files stay where they are. PSync will scan the new configuration without copying. Review and approve it before syncing.",620.0,SLATE)
+        if s.jobs[i].suspended ?? false { caption(mut v,"paused","This folder will stay paused. Resume it to scan and approve.") }
+        if s.blocked.is_none() && has_changes(s) {
+            action(mut v,"confirm","Change & scan","arrow.clockwise",true,.ConfirmChange)
+        } else if s.blocked.is_none() { caption(mut v,"same","This is already the configured destination.") }
+    }
+}

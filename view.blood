@@ -1,6 +1,6 @@
 namespace psync
 
-const PAGES: [str;10] = ["Overview","Add folder","Activity","Duplicates","Synced Folders","Settings","Compare folders","History","Rename folder","Remove folder"]
+const PAGES: [str;12] = ["Overview","Add folder","Activity","Duplicates","Synced Folders","Settings","Compare folders","History","Rename folder","Remove folder","Storage","Change destination"]
 const STEPS: [str;4] = ["Source","Destinations","Options","Review"]
 const INK: u32 = 0x172031
 const SLATE: u32 = 0x5d6e85
@@ -59,7 +59,7 @@ fn link(mut v: ui.View<Msg>, key: str, label: str, m: Msg) {
 }
 
 fn nav(mut v: ui.View<Msg>, s: State, i: u64, icon: str) {
-    let selected = s.page == i || ((s.page == 1 || s.page == 6 || s.page >= 8) && i == 4)
+    let selected = s.page == i || ((s.page == 1 || s.page == 6 || s.page == 8 || s.page == 9 || s.page == 11) && i == 4)
     let style = v.style(ui.Style {
         bg: .Some(rgb(if selected { 0xc8defb } else { 0xe6eef9 }))
         hover_bg: .Some(rgb(0xd5e4f7)),radius: 9.0,pad: ui.Insets.xy(12.0,0.0)
@@ -86,8 +86,8 @@ fn device(d: Volume) -> str {
     "externaldrive.fill"
 }
 
-fn dot(mut v: ui.View<Msg>) {
-    let style = v.style(ui.Style { bg:.Some(rgb(0x19b782)),radius:4.0 })
+fn dot(mut v: ui.View<Msg>,color: u32) {
+    let style = v.style(ui.Style { bg:.Some(rgb(color)),radius:4.0 })
     v.rect("dot",ui.Box { w:.Fixed(8.0),h:.Fixed(8.0),style })
 }
 
@@ -106,18 +106,7 @@ fn sidebar(mut v: ui.View<Msg>,s: State) {
         nav(mut v,s,2,"clock")
         nav(mut v,s,7,"clock.arrow.circlepath")
         v.scroll("storage",ui.Box { h:.Fill }) { mut v =>
-            v.col("devices",ui.Box { pad:ui.Insets.xy(12.0,22.0),gap:17.0 }) { mut v =>
-                if !s.report.volumes.is_empty() { text(mut v,"head","Storage",12.0,ui.FACE_SEMIBOLD,SLATE) }
-                for i in 0..s.report.volumes.len() {
-                    let d = s.report.volumes[i]
-                    v.row("disk$i",ui.Box { align:.Center,gap:10.0 }) { mut v =>
-                        symbol(mut v,"device",device(d),18.0,0x47729f)
-                        let name = ink(mut v,14.0,ui.FACE_MEDIUM,0x31455e)
-                        v.text_box("name",volume_name(d),.Fill,.Hug,name)
-                        dot(mut v)
-                    }
-                }
-            }
+            storage_sidebar(mut v,s)
         }
         ui.kit.divider_h(mut v,"separator",.Light)
         nav(mut v,s,5,"slider.horizontal.3")
@@ -132,7 +121,7 @@ fn capacity(bytes: u64) -> str {
 }
 
 fn storage(mut v: ui.View<Msg>,s: State) {
-    let drives = s.report.volumes
+    let drives = s.storage
     if drives.is_empty() { return }
     text(mut v,"storage","Storage",17.0,ui.FACE_SEMIBOLD,INK)
     let style = panel(mut v,WHITE,LINE,16.0)
@@ -140,33 +129,18 @@ fn storage(mut v: ui.View<Msg>,s: State) {
         v.row("volumes$row",ui.Box { gap:14.0 }) { mut v =>
             for i in (row*3)..std.num.min(drives.len(),row*3+3) {
                 let d = drives[i]
-                let kind = match d.kind {
-                    0 => "Internal storage"
-                    2 => "Network  ·  SMB"
-                    3 => "External  ·  exFAT"
-                    _ => "External storage"
-                }
                 v.col("drive$i",ui.Box { style,gap:12.0 }) { mut v =>
+                    v.on_click(.Disk(i))
                     v.row("device",ui.Box { align:.Center,gap:12.0 }) { mut v =>
                         symbol(mut v,"icon",device(d),35.0,if d.kind == 0 { BLUE } else { SLATE })
                         v.col("info",ui.Box { gap:3.0 }) { mut v =>
                             let label = ink(mut v,15.0,ui.FACE_SEMIBOLD,INK)
                             v.text_box("name",volume_name(d),.Fill,.Hug,label)
-                            caption(mut v,"kind",kind)
+                            caption(mut v,"kind",storage_kind(d))
                         }
-                        dot(mut v)
+                        dot(mut v,storage_color(s,d))
                     }
-                    let used = 1.0 - d.free.to_f32()/d.total.to_f32()
-                    let cols: [ui.GridTrack;2] = [.Fr(std.num.max(0.001,used)),.Fr(std.num.max(0.001,1.0-used))]
-                    v.grid("bar",ui.Box { h:.Fixed(6.0) },cols) { mut v =>
-                        v.rect("used",ui.Box { h:.Fixed(6.0),style:v.style(ui.Style { bg:.Some(rgb(0x378cf6)),radius:3.0 }) })
-                        v.rect("free",ui.Box { h:.Fixed(6.0),style:v.style(ui.Style { bg:.Some(rgb(0xe9eef5)),radius:3.0 }) })
-                    }
-                    v.row("capacity",ui.Box { align:.Center }) { mut v =>
-                        text(mut v,"free","${capacity(d.free)} free",12.0,ui.FACE_MEDIUM,INK)
-                        v.space()
-                        caption(mut v,"total",capacity(d.total))
-                    }
+                    storage_capacity(mut v,s,d)
                 }
             }
         }
@@ -188,7 +162,7 @@ fn banner(mut v: ui.View<Msg>,s: State) {
     let icon = if warn { "exclamationmark.triangle" } else if good { "checkmark.circle" } else { "arrow.triangle.2.circlepath" }
     let title = if s.paused { "Paused" }
         else if s.busy { s.note.clone() }
-        else if s.jobs.is_empty() { "Choose your first photo folder" }
+        else if s.jobs.is_empty() { "Choose your first folder" }
         else if !s.completion.is_empty() { s.completion.clone() }
         else { "Ready to scan" }
     let verified = verified_count(s)
@@ -314,6 +288,9 @@ fn draw(_id: u64,s: State,mut v: ui.View<Msg>) {
                         action(mut v,"stop","Cancel","stop.fill",false,.Stop)
                     }
                 }
+                else if s.page == 10 {
+                    if !s.jobs.is_empty() { action(mut v,"scan","Scan for changes","arrow.clockwise",false,.Preview) }
+                }
                 else if s.page == 1 || s.page >= 8 { action(mut v,"cancel","Cancel","",false,.Clear) }
                 else if s.page == 4 { action(mut v,"new","Add folder","plus",true,.Page(1)) }
                 else if s.page == 6 { action(mut v,"return","Synced Folders","chevron.left",false,.Page(4)) }
@@ -323,7 +300,7 @@ fn draw(_id: u64,s: State,mut v: ui.View<Msg>) {
                 }
             }
             if !s.busy && !s.note.is_empty() { text(mut v,"note",s.note,13.0,ui.FACE_MEDIUM,AMBER) }
-            v.scroll("body${s.page}-${s.step}-${s.offset}-${s.target}-${s.filter}",ui.Box { h:.Fill }) { mut v =>
+            v.scroll("body${s.page}-${s.step}-${s.offset}-${s.target}-${s.filter}-${s.disk}",ui.Box { h:.Fill }) { mut v =>
                 v.col("content",ui.Box { gap:16.0 }) { mut v =>
                     match s.page {
                         0 => overview(mut v,s)
@@ -333,6 +310,8 @@ fn draw(_id: u64,s: State,mut v: ui.View<Msg>) {
                         6 => comparison(mut v,s)
                         7 => history_view(mut v,s)
                         8 | 9 => confirm_folder(mut v,s)
+                        10 => storage_view(mut v,s)
+                        11 => change_view(mut v,s)
                         _ => activity(mut v,s)
                     }
                 }
