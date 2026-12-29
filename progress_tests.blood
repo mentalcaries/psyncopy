@@ -1,0 +1,114 @@
+namespace psync
+
+test "overall progress floors partial percentages and reserves completion" {
+    assert overall_percent(0,0).is_none()
+    assert overall_percent(1,0).is_none()
+    assert overall_percent(0,10) == .Some(0)
+    assert overall_percent(2,3) == .Some(66)
+    assert overall_percent(99,100) == .Some(99)
+    assert overall_percent(100,100) == .Some(99)
+    assert overall_percent(101,100) == .Some(99)
+}
+
+test "Overview and Activity support back and forward during a run" {
+    let s = State { dir:"",busy:true }
+    travel(mut s,false)
+    travel(mut s,true)
+    assert s.page == 0
+    navigate(mut s,2)
+    assert s.page == 2
+    travel(mut s,false)
+    assert s.page == 0
+    travel(mut s,true)
+    assert s.page == 2 && s.busy
+    travel(mut s,true)
+    assert s.page == 2
+    travel(mut s,false)
+    s.busy = false
+    navigate(mut s,4)
+    assert s.page == 4
+    travel(mut s,true)
+    assert s.page == 4
+    travel(mut s,false)
+    assert s.page == 0
+}
+
+test "invalidation prevents history from reopening a stale comparison" {
+    let s = verified_overview_fixture()
+    navigate(mut s,6)
+    assert s.page == 6
+    navigate(mut s,2)
+    assert s.page == 2
+    s.jobs.clear()
+    invalidate(mut s)
+    travel(mut s,false)
+    assert s.page != 6
+    assert !s.preview && s.report.summaries.is_empty()
+}
+
+fn activity_row(d:Destination,rel:str,status:str,size:u64,added:bool) -> bool {
+    for row in d.rows {
+        if row.rel == rel {
+            return row.status == status && row.size == size && row.added == added
+        }
+    }
+    false
+}
+
+test "Activity counts missing bytes per target and marks only newly published files" {
+    provide { std.sys.Host, Mac } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let a = fixture(temp.join("source")?)?
+        let b = fixture(temp.join("first")?)?
+        let c = fixture(temp.join("second")?)?
+        std.sys.write_text("${a.path}/one.jpg","abc")?
+        std.sys.write_text("${a.path}/two.jpg","12345")?
+        std.sys.write_text("${b.path}/one.jpg","abc")?
+        let jobs: Vec<Job> = [Job {
+            source:a.clone(),targets:[b.clone(),c.clone()],approved:true,manual:.Some(true)
+        }]
+        let preview = run_jobs(jobs,0)
+        assert preview.pending == 3
+        assert preview.planned_bytes == 0 && preview.copied_bytes == 0
+        assert activity_row(preview.summaries[0].destinations[0],"two.jpg","Missing",5,false)
+        assert !std.sys.Fs.exists("${b.path}/two.jpg")?
+        assert !std.sys.Fs.exists("${c.path}/one.jpg")?
+        assert !std.sys.Fs.exists("${c.path}/two.jpg")?
+
+        let r = run_jobs(jobs,2)
+        assert r.planned_bytes == 13 && r.copied_bytes == 13
+        assert r.copied == 3 && r.matches == 1
+        let first = r.summaries[0].destinations[0]
+        let second = r.summaries[0].destinations[1]
+        assert activity_row(first,"one.jpg","Identical",3,false)
+        assert activity_row(first,"two.jpg","Identical",5,true)
+        assert activity_row(second,"one.jpg","Identical",3,true)
+        assert activity_row(second,"two.jpg","Identical",5,true)
+        assert std.sys.Fs.read_text("${b.path}/two.jpg")? == "12345"
+        assert std.sys.Fs.read_text("${c.path}/one.jpg")? == "abc"
+        assert std.sys.Fs.read_text("${c.path}/two.jpg")? == "12345"
+        let again = run_jobs(jobs,2)
+        assert again.planned_bytes == 0 && again.copied_bytes == 0
+        assert activity_row(again.summaries[0].destinations[1],"two.jpg","Identical",5,false)
+    }
+}
+
+test "unapproved and failed transfers contribute no published bytes" {
+    provide { std.sys.Host, Mac } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let a = fixture(temp.join("source")?)?
+        let b = fixture(temp.join("target")?)?
+        std.sys.write_text("${a.path}/one.jpg","abc")?
+        let jobs: Vec<Job> = [Job { source:a.clone(),targets:[b.clone()] }]
+        let pending = run_jobs(jobs,2)
+        assert pending.planned_bytes == 0 && pending.copied_bytes == 0
+        assert !std.sys.Fs.exists("${b.path}/one.jpg")?
+        std.sys.Fs.make_dir_all("${b.path}/one.jpg")?
+        jobs[0].approved = true
+        let failed = run_jobs(jobs,2)
+        assert failed.planned_bytes == 3 && failed.copied_bytes == 0
+        assert activity_row(failed.summaries[0].destinations[0],"one.jpg","Failed",3,false)
+    }
+}

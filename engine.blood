@@ -19,6 +19,9 @@ extern service Mac {
     fn volume(path: [u8], mut text: [u8], mut total: u64, mut free: u64, mut kind: i32) -> u64 = "ps_volume"
     fn copy(src: [u8], root: [u8], rel: [u8], expected: [u8], sid: [u8], did: [u8]) -> i32 = "ps_copy"
     fn progress(phase: i32, path: [u8], done: u64, total: u64) = "ps_progress"
+    fn publish(plan:[u8],bytes:u64,count:u64) = "ps_publish"
+    fn transfer(index:u64,size:u64) = "ps_transfer"
+    fn delivered(ok:i32) = "ps_delivered"
     fn progress_counts(phase: i32, @ptr path: Option<[u8]>, n: u64, done: u64, total: u64) = "ps_progress"
     fn cancelled() -> i32 = "ps_cancelled"
     fn pin(path: [u8], id: [u8]) -> i32 = "ps_pin"
@@ -41,7 +44,11 @@ struct Job {
 struct Volume { path: str, kind: i32, total: u64, free: u64 }
 
 @derive(std.Json)
-struct Comparison { rel: str, status: str }
+struct Comparison { rel: str, status: str, size:u64 = 0, added:bool = false }
+
+@derive(std.Json)
+struct Transfer { job:u64, target:u64, rel:str, size:u64 }
+struct CopyWork { check:u64, row:u64, hash:Vec<u8> }
 
 @derive(std.Json)
 struct Destination {
@@ -69,6 +76,8 @@ struct Summary {
 
 @derive(std.Json)
 struct Report {
+    planned_bytes:u64 = 0
+    copied_bytes:u64 = 0
     reused: u64 = 0
     mapping: str = ""
     mode: u64 = 0
@@ -413,6 +422,8 @@ fn scan_tree(root: Root,mut r: Report,retry_unstable: bool) -> Tree needs { Mac,
 fn run_jobs(jobs: Vec<Job>, mode: u64) -> Report needs { Mac, std.sys.Fs } {
     let r = Report { mapping:std.json.encode(jobs),mode }
     let checks: Vec<Recheck> = []
+    let plan:Vec<Transfer> = []
+    let work:Vec<CopyWork> = []
     let seen: Map<str,str> = Map.new()
     let aborted = false
     for i in 0..jobs.len() {
@@ -483,15 +494,6 @@ fn run_jobs(jobs: Vec<Job>, mode: u64) -> Report needs { Mac, std.sys.Fs } {
             let out = Destination { online: target.online, complete: true }
             let expected: Map<str,Meta> = Map.new()
             let fresh: Map<str,Vec<u8>> = Map.new()
-            let copy_total: u64 = 0
-            if write && j.approved {
-                for f in src.items {
-                    if !target.index.contains(std.text.ascii_lower_str(f.rel)) { copy_total += 1 }
-                }
-            }
-            if copy_total > 0 { counts(1,0,copy_total) }
-            let copy_done: u64 = 0
-            let verify_done: u64 = 0
             for f in src.items {
                 if aborted || Mac.cancelled() != 0 {
                     aborted = true
@@ -506,83 +508,29 @@ fn run_jobs(jobs: Vec<Job>, mode: u64) -> Report needs { Mac, std.sys.Fs } {
                         expected.insert(f.rel.clone(),existing.meta)
                         if f.cached || existing.cached {
                             out.cached += 1
-                            out.rows.push(Comparison { rel:f.rel.clone(),status:"Unchanged" })
+                            out.rows.push(Comparison { rel:f.rel.clone(),status:"Unchanged",size:f.size })
                         } else {
                             r.matches += 1
                             out.verified += 1
-                            out.rows.push(Comparison { rel: f.rel.clone(), status: "Identical" })
+                            out.rows.push(Comparison { rel: f.rel.clone(), status: "Identical",size:f.size })
                         }
                     } else {
                         if Mac.interrupted(j.source.id,dest.id,f.hash,f.rel) != 0 {
                             warn(mut r,"Possible interrupted transfer. PSync cannot resume a visible file. Review it and move it aside before retrying: $path")
                         } else { warn(mut r,"Different content or spelling: $path") }
                         out.different += 1
-                        out.rows.push(Comparison { rel: f.rel.clone(), status: "Different" })
+                        out.rows.push(Comparison { rel: f.rel.clone(), status: "Different",size:f.size })
                     }
                 } else if write && j.approved {
-                    counts(1,copy_done,copy_total)
-                    let result = Mac.copy(j.source.path,dest.path,f.rel,f.hash,j.source.id,dest.id)
-                    copy_done += 1
-                    counts(1,copy_done,copy_total)
-                    if result == -10 || Mac.cancelled() != 0 {
-                        aborted = true
-                        r.incomplete = true
-                        out.complete = false
-                        out.failed += 1
-                        r.failed += 1
-                        out.rows.push(Comparison { rel: f.rel.clone(), status: "Failed" })
-                        break
-                    }
-                    if result == 1 {
-                        let check = Vec.filled<u8>(32,0)
-                        counts(2,verify_done,copy_total)
-                        // Capture the public file before hashing, never a later
-                        // replacement that hasn't itself passed verification.
-                        let initial = try std.sys.Fs.stat(path)
-                        let got = Mac.index_hash(path,dest.id,mut check.items.slice_mut(0,32),1)
-                        verify_done += 1
-                        counts(2,verify_done,copy_total)
-                        Mac.progress(2,path,0,0)
-                        if Mac.cancelled() != 0 {
-                            aborted = true
-                            r.incomplete = true
-                            out.complete = false
-                            out.failed += 1
-                            r.failed += 1
-                            out.rows.push(Comparison { rel: f.rel.clone(), status: "Failed" })
-                            break
-                        }
-                        if got != 0 && check == f.hash && initial is .Ok(stat) && stat.kind is .File {
-                            expected.insert(f.rel.clone(),meta_of(stat))
-                            fresh.insert(f.rel.clone(),f.hash.clone())
-                            r.copied += 1
-                            out.copied += 1
-                            out.verified += 1
-                            out.rows.push(Comparison { rel: f.rel.clone(), status: "Identical" })
-                            let resumed = Mac.resumed()
-                            if resumed > 0 { r.details.push("Resumed from ${folder_ui_size(resumed)}   ·   $path") }
-                            else { r.details.push("Copied   ·   $path") }
-                        } else {
-                            r.failed += 1
-                            out.failed += 1
-                            r.incomplete = true
-                            out.complete = false
-                            warn(mut r,"Checksum verification failed: $path")
-                            out.rows.push(Comparison { rel: f.rel.clone(), status: "Failed" })
-                        }
-                    } else {
-                        r.failed += 1
-                        out.failed += 1
-                        r.incomplete = true
-                        out.complete = false
-                        warn(mut r,"${copy_error(result)}: $path")
-                        out.rows.push(Comparison { rel: f.rel.clone(), status: "Failed" })
-                    }
+                    plan.push(Transfer { job:i,target:dests.len(),rel:f.rel.clone(),size:f.size })
+                    work.push(CopyWork { check:checks.len(),row:out.rows.len(),hash:f.hash.clone() })
+                    r.planned_bytes += f.size
+                    out.rows.push(Comparison { rel:f.rel.clone(),status:"Waiting",size:f.size })
                 } else {
                     r.pending += 1
                     out.pending += 1
                     r.details.push("Missing   ·   $path")
-                    out.rows.push(Comparison { rel: f.rel.clone(), status: "Missing" })
+                    out.rows.push(Comparison { rel: f.rel.clone(), status: "Missing",size:f.size })
                 }
             }
             if !aborted && Mac.cancelled() != 0 {
@@ -595,11 +543,11 @@ fn run_jobs(jobs: Vec<Job>, mode: u64) -> Report needs { Mac, std.sys.Fs } {
                     if !src.index.contains(std.text.ascii_lower_str(f.rel)) {
                         if f.rel.ends_with(".partial") && !(std.sys.Fs.exists(std.path.join(dest.path,f.rel)) ?? true) { continue }
                         out.extras += 1
-                        out.rows.push(Comparison { rel: f.rel.clone(), status: "Destination only" })
+                        out.rows.push(Comparison { rel: f.rel.clone(), status: "Destination only",size:f.size })
                         let leaf = std.path.file_name(f.rel) ?? ""
-                        if leaf.starts_with(".psync-") && leaf.ends_with(".partial") {
-                            r.details.push("Review possible interrupted copy   ·   ${dest.path}/${f.rel}")
-                        } else { r.details.push("Destination only   ·   ${dest.path}/${f.rel}") }
+                        if !leaf.starts_with(".psync-") || !leaf.ends_with(".partial") {
+                            r.details.push("Destination only   ·   ${dest.path}/${f.rel}")
+                        }
                     }
                 }
             }
@@ -618,8 +566,85 @@ fn run_jobs(jobs: Vec<Job>, mode: u64) -> Report needs { Mac, std.sys.Fs } {
             destinations: move dests
         })
     }
+    if !aborted && !plan.is_empty() {
+        Mac.publish(std.json.encode(plan),r.planned_bytes,plan.len())
+        for n in 0..plan.len() {
+            if Mac.cancelled() != 0 { r.incomplete = true; break }
+            let t = plan[n]
+            let w = work[n]
+            Mac.transfer(n,t.size)
+            let code = deliver(jobs[t.job],t,w,mut checks[w.check],mut r.summaries[t.job])
+            Mac.delivered(if code == 1 { 1 } else { 0 })
+            let path = std.path.join(jobs[t.job].targets[t.target].path,t.rel)
+            if code == 1 {
+                r.copied += 1
+                r.copied_bytes += t.size
+                let resumed = Mac.resumed()
+                if resumed > 0 { r.details.push("Resumed from ${folder_ui_size(resumed)}   ·   $path") }
+                else { r.details.push("Copied   ·   $path") }
+            } else {
+                r.failed += 1
+                r.incomplete = true
+                warn(mut r,"${copy_error(code)}: $path")
+            }
+        }
+    }
+    // A resumed stage can disappear during publication, after inventory.
+    for i in 0..r.summaries.len() {
+        for k in 0..r.summaries[i].destinations.len() {
+            prune_stages(jobs[i].targets[k],mut r.summaries[i].destinations[k],mut r.details)
+        }
+    }
+    counts(2,plan.len(),plan.len())
     finalize_checks(jobs,checks,mut r)
     move r
+}
+
+fn prune_stages(root:Root,mut d:Destination,mut details:Vec<str>) needs { std.sys.Fs } {
+    if d.extras == 0 { return }
+    let n = d.rows.len()
+    while n > 0 {
+        n -= 1
+        let row = d.rows[n]
+        if row.status != "Destination only" || !row.rel.ends_with(".partial") { continue }
+        let leaf = std.path.file_name(row.rel) ?? ""
+        if !leaf.starts_with(".psync-") { continue }
+        let path = std.path.join(root.path,row.rel)
+        if std.sys.Fs.exists(path) ?? true {
+            details.push("Review possible interrupted copy   ·   $path")
+        } else {
+            let _ = d.rows.remove(n) ?? { continue }
+            d.extras -= 1
+        }
+    }
+}
+
+fn deliver(j:Job,t:Transfer,w:CopyWork,mut check:Recheck,mut summary:Summary) -> i32 needs { Mac,std.sys.Fs } {
+    let dest = j.targets[t.target]
+    let path = std.path.join(dest.path,t.rel)
+    let code = Mac.copy(j.source.path,dest.path,t.rel,w.hash,j.source.id,dest.id)
+    if code == 1 && Mac.cancelled() == 0 {
+        let actual = Vec.filled<u8>(32,0)
+        // Pin the identity observed before reading the public copy.
+        let initial = try std.sys.Fs.stat(path)
+        let got = Mac.index_hash(path,dest.id,mut actual.items.slice_mut(0,32),1)
+        if got == 1 && actual == w.hash && initial is .Ok(stat) && stat.kind is .File && Mac.cancelled() == 0 {
+            check.entries.insert(t.rel.clone(),meta_of(stat))
+            check.fresh.insert(t.rel.clone(),w.hash.clone())
+            summary.destinations[t.target].copied += 1
+            summary.destinations[t.target].verified += 1
+            summary.destinations[t.target].rows[w.row].status = "Identical"
+            summary.destinations[t.target].rows[w.row].added = true
+            return 1
+        }
+        code = -6
+    }
+    summary.complete = false
+    summary.warnings += 1
+    summary.destinations[t.target].complete = false
+    summary.destinations[t.target].failed += 1
+    summary.destinations[t.target].rows[w.row].status = "Failed"
+    if Mac.cancelled() != 0 { -10 } else { code }
 }
 
 test "nested roots are unsafe" {

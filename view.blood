@@ -188,6 +188,7 @@ fn approved(s: State) -> bool {
 }
 
 fn banner(mut v: ui.View<Msg>,s: State) {
+    if s.busy { progress_panel(mut v,s); return }
     let title = overview_title(s)
     let good = title == "All backups verified"
     let warn = !s.busy && !good && (s.report.warnings > 0 || s.report.incomplete || s.report.failed > 0 || (!s.preview && !s.completion.is_empty()))
@@ -199,13 +200,6 @@ fn banner(mut v: ui.View<Msg>,s: State) {
             text(mut v,"title",title,16.0,ui.FACE_SEMIBOLD,INK)
             v.describe_heading()
             lines(mut v,overview_detail(s),if s.busy { 615.0 } else { 415.0 },SLATE)
-            if s.busy && progress_fraction(s.progress) is .Some(fraction) {
-                let cols: [ui.GridTrack;2] = [.Fr(std.num.max(0.001,fraction)),.Fr(std.num.max(0.001,1.0-fraction))]
-                v.grid("progress",ui.Box { h:.Fixed(6.0) },cols) { mut v =>
-                    v.rect("done",ui.Box { h:.Fixed(6.0),style:v.style(ui.Style { bg:.Some(rgb(BLUE)),radius:3.0 }) })
-                    v.rect("rest",ui.Box { h:.Fixed(6.0),style:v.style(ui.Style { bg:.Some(rgb(0xd8e7fc)),radius:3.0 }) })
-                }
-            }
         }
         if s.preview {
             v.row("details",ui.Box { w:.Hug,align:.Center,gap:4.0,pad:ui.Insets.all(8.0) }) { mut v =>
@@ -304,8 +298,15 @@ fn draw(_id: u64,s: State,mut v: ui.View<Msg>) {
     v.key(.Char('n'),cmd,.Page(1))
     v.key(.Char('r'),cmd,.Preview)
     v.key(.Char(','),cmd,.Page(5))
+    if s.page != 1 && s.editing.is_none() {
+        v.key(.Char('['),cmd,.Travel(false))
+        v.key(.Char(']'),cmd,.Travel(true))
+    }
     if s.editing.is_some() || s.page == 1 { v.key(.Escape,ui.Mods {},.Clear) }
-    else if s.page == 4 {
+    else if s.page == 2 {
+        v.key(.Char('f'),cmd,.FindActivity)
+        if s.finding { v.key(.Escape,ui.Mods {},.FindActivity) }
+    } else if s.page == 4 {
         v.key(.Char('f'),cmd,.Search)
         if s.searching { v.key(.Escape,ui.Mods {},.Search) }
     }
@@ -318,6 +319,7 @@ fn draw(_id: u64,s: State,mut v: ui.View<Msg>) {
                     v.rect("traffic",ui.Box { w:.Fixed(54.0) })
                     icon_button(mut v,"show","sidebar.left","Show sidebar",.Sidebar)
                 }
+                if s.page != 1 { navigation_controls(mut v,s) }
                 text(mut v,"title",PAGES[s.page],19.0,ui.FACE_SEMIBOLD,INK)
                 v.space()
                 if s.busy {
@@ -331,6 +333,7 @@ fn draw(_id: u64,s: State,mut v: ui.View<Msg>) {
                 }
                 else if s.page == 1 { action(mut v,"cancel","Cancel","",false,.Clear) }
                 else if s.page == 4 { folder_toolbar(mut v,s) }
+                else if s.page == 2 { action(mut v,"history","History","clock.arrow.circlepath",false,.Page(7)) }
                 else if s.page == 6 { action(mut v,"return","Synced Folders","chevron.left",false,.Page(4)) }
                 else if !s.jobs.is_empty() && s.page < 4 {
                     action(mut v,"scan","Scan for changes","arrow.clockwise",false,.Preview)
@@ -348,6 +351,7 @@ fn draw(_id: u64,s: State,mut v: ui.View<Msg>) {
                         6 => comparison(mut v,s)
                         7 => history_view(mut v,s)
                         10 => storage_view(mut v,s)
+                        2 => activity_report(mut v,s)
                         _ => activity(mut v,s)
                     }
                 }

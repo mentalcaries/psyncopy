@@ -1,6 +1,7 @@
 """Use only disposable paths for Finder and interrupted fallback checks."""
 import ctypes
 import hashlib
+import json
 from pathlib import Path
 import plistlib
 import subprocess
@@ -19,6 +20,13 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run(["clang", "-dynamiclib", "tests/native_safety.m",
                     "-framework", "Foundation", "-o", lib], check=True)
     native = ctypes.CDLL(str(lib))
+    for stalled in (False, True):
+        buf = ctypes.create_string_buffer(4096)
+        count = native.progress_sample(buf, len(buf), int(stalled))
+        sample = json.loads(buf.raw[:count])
+        # Blood rejects numeric 0/1 when decoding a JSON boolean.
+        assert sample["stalled"] is stalled
+        assert sample["done"] == 25 and sample["planned"] == 100
     src, dest = base / "source", base / "backup"
     src.mkdir()
     dest.mkdir()

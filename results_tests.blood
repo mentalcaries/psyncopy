@@ -1,9 +1,30 @@
 namespace psync
 
-test "byte progress is determinate only with a valid percentage" {
-    assert progress_fraction("Copying · 25% · 11 MB/s") == .Some(0.25)
-    assert progress_fraction("Scanning").is_none()
-    assert progress_fraction("Checking 150%").is_none()
+test "Activity highlights problems and keeps existing matches separate" {
+    let s = State { dir:"",preview:true }
+    s.report.summaries.push(Summary { destinations:[Destination { rows:[
+        Comparison { rel:"old.raw",status:"Unchanged" },
+        Comparison { rel:"new.raw",status:"Identical",added:true },
+        Comparison { rel:"album/edit.jpg",status:"Different" }
+    ] }] })
+    let page = activity_page(s)
+    assert page.hidden == 1 && page.count == 2
+    assert page.rows[0].status == "Different" && page.rows[1].status == "Verified"
+    s.term = "OLD"
+    assert activity_page(s).rows[0].status == "Unchanged"
+    s.term = ""
+    s.scope = 1
+    assert activity_page(s).count == 1
+    s.scope = 2
+    assert activity_page(s).rows[0].rel == "album/edit.jpg"
+}
+
+test "structured worker samples distinguish verification and pause" {
+    let s = State { dir:"",busy:true,live:std.json.decode<Live>("{\"phase\":2,\"done\":25,\"planned\":100,\"stalled\":false}")? }
+    assert transfer_phase(s) == "Verifying"
+    assert overall_percent(s.live.done,s.live.planned) == .Some(25)
+    s.paused = true
+    assert transfer_phase(s) == "Paused"
 }
 
 test "retry preserves single folder scope even with a pending manual folder" {

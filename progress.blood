@@ -1,0 +1,125 @@
+namespace psync
+
+@derive(std.Json)
+struct Live {
+    phase:u64 = 0, flags:u64 = 0, length:u64 = 0, planned:u64 = 0, done:u64 = 0
+    position:u64 = 0, completed:u64 = 0, failed:u64 = 0, stalled:bool = false
+    amount:str = "", speed:str = "", eta:str = "", file:str = ""
+}
+
+// Progress updates can be coalesced. Read the queue once, and fetch only
+// newly completed rows from the worker's private file on later updates.
+fn load_activity(mut s:State) needs { Desktop } {
+    let len = s.live.length
+    if len == 0 || len > 134217728 { return }
+    if s.queue.is_empty() {
+        let buf = Vec.filled<u8>(len,0)
+        if Desktop.read_plan(0,mut buf.items.slice_mut(0,len)) != len { return }
+        let json = std.text.from_utf8(buf.slice(0,len)) ?? ""
+        let .Ok(rows) = try std.json.decode<Vec<Transfer>>(json) else { return }
+        for t in rows {
+            if t.job >= s.jobs.len() || t.target >= s.jobs[t.job].targets.len() { return }
+        }
+        s.queue = move rows
+    }
+    let start = s.outcomes.len()
+    let end = std.num.min(s.live.completed,s.queue.len())
+    if end <= start { return }
+    let buf = Vec.filled<u8>(end-start,0)
+    let got = Desktop.read_plan(len+start,mut buf.items.slice_mut(0,end-start))
+    for i in 0..got { s.outcomes.push(buf[i]) }
+}
+
+fn overall_percent(done:u64,total:u64) -> Option<u64> {
+    if total == 0 { return .None }
+    if done >= total { return .Some(99) }
+    .Some(std.num.min(99,(done.to_f64()/total.to_f64()*100.0).to_u64()))
+}
+
+fn current_transfer(s:State) -> Option<Transfer> {
+    if s.live.position == 0 || s.live.position > s.queue.len() { return .None }
+    .Some(s.queue[s.live.position-1].clone())
+}
+
+fn transfer_phase(s:State) -> str {
+    if s.stopping { return "Stopping…" }
+    if s.paused { return "Paused" }
+    if s.live.stalled { return "Waiting for a response…" }
+    if s.live.phase == 0 { return "Checking synced folders" }
+    if s.live.flags == 1 { return "Checking saved data" }
+    if s.live.phase == 2 || s.live.done >= s.live.planned { return "Verifying" }
+    if s.live.flags == 2 { return "Resuming" }
+    "Copying"
+}
+
+fn transfer_bar(mut v:ui.View<Msg>,s:State) {
+    let live = s.live
+    let determinate = live.planned > 0
+    let f = if determinate { live.done.to_f32()/live.planned.to_f32() } else { 0.0 }
+    let phase = (s.frame%2400000000).to_f32()/1200000000.0
+    let pos = if phase > 1.0 { 2.0-phase } else { phase }
+    let left = if determinate { 0.0 } else { pos*0.80 }
+    let width = if determinate { std.num.min(f,0.99) } else { 0.20 }
+    let tracks:[ui.GridTrack;3] = [.Fr(std.num.max(0.0001,left)),.Fr(std.num.max(0.0001,width)),.Fr(std.num.max(0.0001,1.0-left-width))]
+    let track = v.style(ui.Style { bg:.Some(rgb(0xe5ebf3)),radius:3.0 })
+    let fill = v.style(ui.Style { bg:.Some(rgb(if live.stalled { AMBER } else if s.paused { SLATE } else { 0x1781f6 })),radius:3.0,animate:!s.reduced })
+    v.grid("progress",ui.Box { style:track,h:.Fixed(6.0) },tracks) { mut v =>
+        v.rect("left",ui.Box { h:.Fixed(6.0) })
+        v.rect("done",ui.Box { style:fill,h:.Fixed(6.0) })
+        v.rect("right",ui.Box { h:.Fixed(6.0) })
+    }
+}
+
+fn sync_arrows(mut v:ui.View<Msg>,frame:u64) {
+    let angle = (frame%2000000000).to_f32()/2000000000.0*6.2831853
+    v.canvas("motion",ui.Size { w:28.0,h:28.0 },|mut c,_| {
+        let center = ui.canvas.Pt.new(14.0,14.0)
+        let stroke = ui.canvas.StrokeStyle { width:2.1,ink:rgb(BLUE),caps:1 }
+        for a in [angle,angle+3.1415927] {
+            c.arc(center,9.5,a-2.42,a,stroke)
+            let tip = ui.canvas.Pt.new(23.5,14.0).rotate(center,a)
+            c.line(tip,ui.canvas.Pt.new(19.8,11.1).rotate(center,a),stroke)
+            c.line(tip,ui.canvas.Pt.new(26.3,10.3).rotate(center,a),stroke)
+        }
+    })
+}
+
+fn progress_panel(mut v:ui.View<Msg>,s:State) {
+    let live = s.live
+    let active = current_transfer(s)
+    let phase = transfer_phase(s)
+    let running = !s.paused && !s.stopping && !live.stalled
+    let title = if running && live.phase == 2 && live.completed == s.queue.len() { "Final verification" }
+        else if running && active is .Some(t) { "Backing up ${shortened(job_name(s.jobs[t.job]),35)}" } else { phase.clone() }
+    let style = panel(mut v,WHITE,LINE,18.0)
+    v.col("sync",ui.Box { style,gap:11.0 }) { mut v =>
+        v.row("header",ui.Box { align:.Center,gap:12.0 }) { mut v =>
+            if running { sync_arrows(mut v,if s.reduced { 0 } else { s.frame }) }
+            else { symbol(mut v,"state",if live.stalled { "clock" } else { "pause.circle" },27.0,if live.stalled { AMBER } else { BLUE }) }
+            v.text_box("title",title,.Fill,.Hug,ink(mut v,17.0,ui.FACE_SEMIBOLD,INK))
+            if live.done < live.planned && overall_percent(live.done,live.planned) is .Some(pct) {
+                text(mut v,"percent","$pct%",18.0,ui.FACE_SEMIBOLD,BLUE)
+            }
+            if s.page == 0 { link(mut v,"details","Details ›",.Page(2)) }
+        }
+        transfer_bar(mut v,s)
+        if live.planned > 0 {
+            v.row("numbers",ui.Box { align:.Center,gap:10.0 }) { mut v =>
+                caption(mut v,"bytes","${live.amount} copied")
+                v.space()
+                if running && !live.speed.is_empty() {
+                    caption(mut v,"rate",live.speed)
+                    if !live.eta.is_empty() { caption(mut v,"eta","·  About ${live.eta}") }
+                }
+            }
+        }
+        if active is .Some(t) && live.completed < s.queue.len() {
+            let target = destination_label(s.jobs[t.job].targets[t.target].path)
+            let label = "$phase  ·  File ${live.position} of ${s.queue.len()}  ·  $target"
+            v.row("current",ui.Box { gap:16.0,align:.Center }) { mut v =>
+                v.text_box("destination",label,.Fill,.Hug,ink(mut v,13.0,ui.FACE_REGULAR,SLATE))
+                v.text_box("file",shortened(std.path.file_name(t.rel) ?? t.rel.clone(),40),.Fill,.Hug,ink(mut v,13.0,ui.FACE_REGULAR,SLATE))
+            }
+        } else if !live.file.is_empty() { caption(mut v,"scanning",live.file) }
+    }
+}

@@ -208,6 +208,7 @@ typedef struct {
     uint32_t magic;
     uint16_t version;
     uint16_t flags;
+    uint64_t plan_len,planned,position,completed,logical,failed;
     int32_t phase;
     uint32_t nlen;
     uint64_t done,total;
@@ -252,6 +253,58 @@ static uint64_t child_verify_started=0;
 static char child_verify_name[PATH_MAX];
 static size_t child_verify_name_len=0;
 static uint64_t child_last_send=0;
+// A private, unlinked file carries the immutable queue and one outcome byte
+// per transfer. Dropped progress datagrams cannot lose completed rows.
+static FILE *activity_file;
+static int share_plan;
+static uint64_t plan_len,planned,position,completed,logical,failed,task_size,task_high;
+static void child_send(void);
+static void child_reset_stream(int phase);
+
+static int write_activity(const char *data,size_t len,off_t offset) {
+    while (len) {
+        ssize_t n=pwrite(fileno(activity_file),data,len,offset);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) return 0;
+        offset+=n;
+        data+=n;
+        len-=n;
+    }
+    return 1;
+}
+
+void ps_publish(const char *data,size_t len,uint64_t bytes,uint64_t count) {
+    if (child_fd<0) return;
+    planned=bytes;
+    child_files_total=count;
+    activity_file=tmpfile();
+    if (!activity_file || !write_activity(data,len,0)) return;
+    plan_len=len;
+    share_plan=1;
+}
+
+void ps_transfer(uint64_t index,uint64_t size) {
+    if (child_fd<0) return;
+    position=index+1;
+    task_high=0;
+    task_size=size;
+    child_reset_stream(PS_PHASE_COPY);
+    child_transfer=0;
+    child_send();
+}
+
+void ps_delivered(int ok) {
+    if (child_fd<0) return;
+    char result=ok?1:2;
+    if (plan_len && !write_activity(&result,1,plan_len+completed)) {
+        plan_len=0;
+        share_plan=0;
+    }
+    completed++;
+    if (!ok) failed++;
+    logical+=ok?task_size:task_high;
+    task_size=task_high=0;
+}
 
 static void child_send(void) {
     if (child_fd<0 || child_chan_dead) return;
@@ -261,6 +314,14 @@ static void child_send(void) {
     m.version=PS_MSG_VERSION;
     m.phase=child_phase;
     m.flags=child_phase==PS_PHASE_COPY ? child_transfer : 0;
+    if (child_phase==PS_PHASE_COPY && child_transfer!=PS_CHECK_PREFIX)
+        task_high=MAX(task_high,MIN(child_done,task_size));
+    m.plan_len=plan_len;
+    m.planned=planned;
+    m.position=position;
+    m.completed=completed;
+    m.failed=failed;
+    m.logical=logical+task_high;
     m.done=child_done;
     m.total=child_total;
     int explicit_counts=child_files_total>0 || child_files_done>0;
@@ -272,7 +333,19 @@ static void child_send(void) {
     m.nlen=(uint32_t)child_path_len;
     if (child_path_len) memcpy(m.path,child_path,child_path_len);
     ssize_t r;
-    do { r=send(child_fd,&m,sizeof m,0); } while (r<0 && errno==EINTR);
+    if (share_plan) {
+        union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(int))]; } control={0};
+        struct iovec vec={&m,sizeof m};
+        struct msghdr msg={.msg_iov=&vec,.msg_iovlen=1,.msg_control=control.bytes,.msg_controllen=sizeof control.bytes};
+        struct cmsghdr *c=CMSG_FIRSTHDR(&msg);
+        c->cmsg_level=SOL_SOCKET; c->cmsg_type=SCM_RIGHTS; c->cmsg_len=CMSG_LEN(sizeof(int));
+        int fd=fileno(activity_file);
+        memcpy(CMSG_DATA(c),&fd,sizeof fd);
+        do { r=sendmsg(child_fd,&msg,0); } while (r<0 && errno==EINTR);
+        if (r==sizeof m) share_plan=0;
+    } else {
+        do { r=send(child_fd,&m,sizeof m,0); } while (r<0 && errno==EINTR);
+    }
     child_last_send=ps_now_ns();
     if (r<0 && (errno==EPIPE || errno==ECONNRESET || errno==ENOTCONN)) child_chan_dead=1;
 }
@@ -420,35 +493,19 @@ static int worker_launched = 0;
 static int run_cancelled = 0;
 static int parent_paused = 0;
 
-typedef struct {
-    int have;
-    int phase;
-    uint16_t flags;
-    char path[PATH_MAX];
-    size_t plen;
-    uint64_t done,total;
-    uint64_t files_done,files_total,ordinal;
-} ps_pstate;
-
-static ps_pstate pstate;
-static double pr_rate=0;
-static uint64_t pr_last_done=0,pr_last_ns=0;
-static int pr_have=0,pr_phase=-1;
-static char pr_path[PATH_MAX];
-static size_t pr_plen=0;
+static int plan_fd=-1;
+static ps_pmsg sample;
+static uint64_t received_ns,rate_start,rate_bytes;
 
 static void close_ipc(void) {
+    if (plan_fd>=0) { close(plan_fd); plan_fd=-1; }
     if (ipc_fd>=0) { close(ipc_fd); ipc_fd=-1; }
 }
 
 static void reset_progress(void) {
-    memset(&pstate,0,sizeof pstate);
-    pstate.phase=-1;
-    pr_rate=0;
-    pr_last_done=pr_last_ns=0;
-    pr_have=0;
-    pr_phase=-1;
-    pr_plen=0;
+    memset(&sample,0,sizeof sample);
+    received_ns=ps_now_ns();
+    rate_start=rate_bytes=0;
 }
 
 static void send_ctl(int cmd) {
@@ -459,45 +516,13 @@ static void send_ctl(int cmd) {
 }
 
 static void parent_apply(const ps_pmsg *m,uint64_t now) {
-    int same=pstate.have && m->phase==pstate.phase && m->flags==pstate.flags && m->nlen==pstate.plen &&
-        (m->nlen==0 || !memcmp(m->path,pstate.path,m->nlen));
-    pstate.have=1;
-    pstate.phase=m->phase;
-    pstate.flags=m->flags;
-    pstate.plen=m->nlen;
-    if (m->nlen) memcpy(pstate.path,m->path,m->nlen);
-    if (m->nlen<PATH_MAX) pstate.path[m->nlen]=0; else pstate.path[PATH_MAX-1]=0;
-    pstate.done=m->done;
-    pstate.total=m->total;
-    pstate.files_done=m->files_done;
-    pstate.files_total=m->files_total;
-    pstate.ordinal=m->ordinal;
-    if (!same || m->phase!=pr_phase || m->nlen!=pr_plen ||
-        (m->nlen && memcmp(pr_path,m->path,m->nlen))) {
-        pr_phase=m->phase;
-        pr_plen=m->nlen;
-        if (m->nlen) memcpy(pr_path,m->path,m->nlen);
-        pr_rate=0;
-        pr_last_done=m->done;
-        pr_last_ns=now;
-        pr_have=1;
-        return;
+    if (m->position && (!rate_start || now-received_ns>3000000000ull ||
+        (sample.flags==PS_CHECK_PREFIX && m->flags!=PS_CHECK_PREFIX))) {
+        rate_start=now;
+        rate_bytes=m->logical;
     }
-    if (!pr_have || m->done<pr_last_done) {
-        pr_rate=0;
-        pr_last_done=m->done;
-        pr_last_ns=now;
-        pr_have=1;
-        return;
-    }
-    uint64_t dt=now-pr_last_ns;
-    if (dt>=100000000ull) {
-        uint64_t dd=m->done-pr_last_done;
-        double inst=(double)dd/((double)dt/1e9);
-        pr_rate=pr_rate>0 ? pr_rate*0.6+inst*0.4 : inst;
-        pr_last_done=m->done;
-        pr_last_ns=now;
-    }
+    received_ns=now;
+    sample=*m;
 }
 
 static void ipc_drain(uint64_t now) {
@@ -505,12 +530,22 @@ static void ipc_drain(uint64_t now) {
     ps_pmsg m,last;
     int got=0;
     for (;;) {
-        ssize_t r=recv(ipc_fd,&m,sizeof m,0);
+        union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(int))]; } control={0};
+        struct iovec vec={&m,sizeof m};
+        struct msghdr msg={.msg_iov=&vec,.msg_iovlen=1,.msg_control=control.bytes,.msg_controllen=sizeof control.bytes};
+        ssize_t r=recvmsg(ipc_fd,&msg,0);
         if (r<0) {
             if (errno==EINTR) continue;
             break;
         }
         if (r==0) break;
+        struct cmsghdr *c=CMSG_FIRSTHDR(&msg);
+        if (c && c->cmsg_level==SOL_SOCKET && c->cmsg_type==SCM_RIGHTS && c->cmsg_len==CMSG_LEN(sizeof(int))) {
+            int fd;
+            memcpy(&fd,CMSG_DATA(c),sizeof fd);
+            if (plan_fd>=0) close(fd);
+            else { plan_fd=fd; fcntl(fd,F_SETFD,FD_CLOEXEC); }
+        }
         if (r==(ssize_t)sizeof m && m.magic==PS_MSG_MAGIC &&
             m.version==PS_MSG_VERSION && m.phase>=PS_PHASE_SCAN &&
             m.phase<=PS_PHASE_VERIFY && m.nlen<PATH_MAX) {
@@ -519,19 +554,6 @@ static void ipc_drain(uint64_t now) {
         }
     }
     if (got) parent_apply(&last,now);
-}
-
-static void append_piece(char *line,size_t cap,const char *piece) {
-    if (!piece || !*piece) return;
-    size_t len=strlen(line);
-    static const char sep[]=" \xE2\x80\xA2 ";
-    if (len && len+sizeof sep-1<cap) {
-        memcpy(line+len,sep,sizeof sep-1);
-        len+=sizeof sep-1;
-        line[len]=0;
-    }
-    size_t pl=strlen(piece);
-    if (len+pl<cap) memcpy(line+len,piece,pl+1);
 }
 
 static void format_bytes_pair(char *buf,size_t cap,uint64_t done,uint64_t total) {
@@ -588,67 +610,6 @@ static size_t display_name(const char *path,size_t plen,char *out,size_t cap) {
     if (take<blen) { out[o++]='.'; out[o++]='.'; out[o++]='.'; }
     out[o]=0;
     return o;
-}
-
-static size_t format_progress_line(char *out,size_t cap) {
-    if (!pstate.have) return 0;
-    char line[2048];
-    line[0]=0;
-    char piece[256];
-    if (parent_paused) append_piece(line,sizeof line,"Paused");
-    const char *label=pstate.flags==PS_CHECK_PREFIX ? "Checking saved data" :
-        pstate.flags==PS_RESUMING ? "Resuming" : pstate.phase==PS_PHASE_SCAN ? "Scanning" :
-        (pstate.phase==PS_PHASE_COPY ? "Copying" : "Verifying");
-    append_piece(line,sizeof line,label);
-    if (pstate.files_total>0) {
-        uint64_t d=pstate.files_done>pstate.files_total ? pstate.files_total : pstate.files_done;
-        snprintf(piece,sizeof piece,"%llu of %llu",(unsigned long long)d,
-                 (unsigned long long)pstate.files_total);
-        append_piece(line,sizeof line,piece);
-    } else if (pstate.files_done>0) {
-        snprintf(piece,sizeof piece,"%llu files",(unsigned long long)pstate.files_done);
-        append_piece(line,sizeof line,piece);
-    } else if (pstate.ordinal>0) {
-        snprintf(piece,sizeof piece,"file %llu",(unsigned long long)pstate.ordinal);
-        append_piece(line,sizeof line,piece);
-    }
-    char name[128];
-    if (display_name(pstate.path,pstate.plen,name,sizeof name)>0) append_piece(line,sizeof line,name);
-    if (pstate.total>0) {
-        uint64_t done=pstate.done>pstate.total ? pstate.total : pstate.done;
-        if (pstate.total>=1000000ull) {
-            format_bytes_pair(piece,sizeof piece,done,pstate.total);
-            append_piece(line,sizeof line,piece);
-        }
-        double pct=100.0*(double)done/(double)pstate.total;
-        if (pct>100.0) pct=100.0;
-        if (pstate.phase!=PS_PHASE_SCAN) {
-            if (pr_rate>0) {
-                format_rate(piece,sizeof piece,pr_rate);
-                append_piece(line,sizeof line,piece);
-            }
-            snprintf(piece,sizeof piece,"%.0f%%",pct);
-            append_piece(line,sizeof line,piece);
-            if (pr_rate>0 && done<pstate.total) {
-                double secs=(double)(pstate.total-done)/pr_rate;
-                char eta[64];
-                format_eta(eta,sizeof eta,secs);
-                snprintf(piece,sizeof piece,"~%s",eta);
-                append_piece(line,sizeof line,piece);
-            }
-        } else {
-            snprintf(piece,sizeof piece,"%.0f%%",pct);
-            append_piece(line,sizeof line,piece);
-        }
-    }
-    size_t len=strlen(line);
-    if (len>=cap) {
-        len=cap-1;
-        while (len>0 && (((unsigned char)line[len]&0xC0)==0x80)) len--;
-    }
-    memcpy(out,line,len);
-    out[len]=0;
-    return len;
 }
 
 // ---------------------------------------------------------------------------
@@ -760,17 +721,56 @@ void ps_pause(int paused) {
     if (!worker || !worker.running || ipc_fd<0) return;
     if (paused==parent_paused) return;
     parent_paused = paused;
+    rate_start=0;
+    received_ns=ps_now_ns();
     send_ctl(paused ? PS_CTL_PAUSE : PS_CTL_RESUME);
 }
 
-size_t ps_poll(char *out,size_t cap) {
+size_t ps_read_plan(uint64_t offset,char *out,size_t cap) {
+    if (plan_fd<0 || !cap) return 0;
+    ssize_t n=pread(plan_fd,out,cap,offset);
+    return n>0?(size_t)n:0;
+}
+
+int ps_reduce_motion(void) {
     @autoreleasepool {
-        if (!out || !cap) return 0;
-        out[0]=0;
-        if (!worker_launched || !worker.running) return 0;
-        ipc_drain(ps_now_ns());
-        return format_progress_line(out,cap);
+        NSWorkspace *ws=[NSClassFromString(@"NSWorkspace") sharedWorkspace];
+        return ws.accessibilityDisplayShouldReduceMotion;
     }
+}
+
+static size_t format_sample(char *out,size_t cap,uint64_t now) {
+    @autoreleasepool {
+        ps_pmsg *m=&sample;
+        char rate[80]="",eta[80]="",pair[96]="",name[128]="";
+        int stalled=!parent_paused && now-received_ns>=10000000000ull;
+        if (m->planned) format_bytes_pair(pair,sizeof pair,m->logical,m->planned);
+        if (m->phase==PS_PHASE_SCAN) display_name(m->path,m->nlen,name,sizeof name);
+        if (!parent_paused && rate_start && now-rate_start>=1500000000ull &&
+            now-received_ns<2000000000ull && !m->failed && m->logical>rate_bytes &&
+            m->logical<m->planned && m->flags!=PS_CHECK_PREFIX) {
+            double speed=(double)(m->logical-rate_bytes)*1e9/(now-rate_start);
+            format_rate(rate,sizeof rate,speed);
+            double secs=(m->planned-m->logical)/speed;
+            if (secs<86400) format_eta(eta,sizeof eta,secs);
+        }
+        NSDictionary *data=@{@"phase":@(m->phase),@"flags":@(m->flags),
+            @"length":@(plan_fd<0?0:m->plan_len),@"planned":@(m->planned),
+            @"done":@(m->logical),@"position":@(m->position),@"completed":@(m->completed),
+            @"failed":@(m->failed),@"stalled":stalled ? @YES : @NO,
+            @"amount":@(pair),@"speed":@(rate),@"eta":@(eta),@"file":@(name)};
+        NSData *json=[NSJSONSerialization dataWithJSONObject:data options:0 error:nil];
+        if (!json || json.length>cap) return 0;
+        memcpy(out,json.bytes,json.length);
+        return json.length;
+    }
+}
+
+size_t ps_poll(char *out,size_t cap) {
+    if (!out || !cap || !worker_launched || !worker.running) return 0;
+    uint64_t now=ps_now_ns();
+    ipc_drain(now);
+    return format_sample(out,cap,now);
 }
 
 static void parent_gone(void *unused) { (void)unused; _exit(7); }
