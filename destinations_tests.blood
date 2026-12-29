@@ -16,9 +16,9 @@ test "replace a destination with its child, persist, preview, approve and preser
         make_records(mut s,"before","")
         let old_report = s.report.mapping.clone()
         load_edit(mut s,0)
-        s.direct = true
         assert select_root(mut s,1,child.path)
         assert has_changes(s)
+        assert change_detail(s,0) == "Previous:\n${parent.path}\n\nProposed:\n${child.path}"
         assert commit_draft(mut s)
         assert !s.preview && s.report.summaries.is_empty()
         assert last_verified(s,0,0).is_empty()

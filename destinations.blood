@@ -98,7 +98,6 @@ fn record_changes(mut s:State,old:Job,stamp:str) {
 
 fn commit_draft(mut s:State) -> bool needs { Mac,std.sys.Fs,std.sys.Clock } {
     if s.blocked.is_some() || s.draft.len() < 2 || s.origins.len() != s.draft.len() { return false }
-    if s.direct && !has_changes(s) { s.note = "Choose a different destination or cancel."; return false }
     for n in 0..s.draft.len() {
         let root = s.draft[n]
         if !accept(s,root.path,n) { s.note = "Overlapping locations. Changes were not saved."; return false }
@@ -123,34 +122,12 @@ fn commit_draft(mut s:State) -> bool needs { Mac,std.sys.Fs,std.sys.Clock } {
     true
 }
 
-fn change_view(mut v:ui.View<Msg>,s:State) {
-    let .Some(i) = s.editing else { return }
-    let style = panel(mut v,WHITE,LINE,18.0)
-    v.col("change",ui.Box { style,gap:14.0 }) { mut v =>
-        text(mut v,"label",job_name(s.jobs[i]),18.0,ui.FACE_SEMIBOLD,INK)
-        for k in 0..s.jobs[i].targets.len() {
-            let old = s.jobs[i].targets[k]
-            if replacement(s,old).is_none() && !(s.direct && s.target == k) { continue }
-            v.col("old$k",ui.Box { gap:4.0 }) { mut v =>
-                caption(mut v,"label","Previous destination ${k+1}")
-                lines(mut v,old.path,610.0,SLATE)
-            }
-        }
-        if s.blocked.is_none() {
-            for n in 1..s.draft.len() {
-                if s.direct && n != s.target+1 { continue }
-                v.col("new$n",ui.Box { gap:4.0 }) { mut v =>
-                    caption(mut v,"label","Proposed destination $n")
-                    lines(mut v,s.draft[n].path,610.0,INK)
-                }
-            }
-        }
-        if s.direct { link(mut v,"pick","Choose another folder…",.Pick(s.target+1)) }
-        ui.kit.divider_h(mut v,"divider",.Light)
-        lines(mut v,"Existing files stay where they are. PSync will scan the new configuration without copying. Review and approve it before syncing.",620.0,SLATE)
-        if s.jobs[i].suspended ?? false { caption(mut v,"paused","This folder will stay paused. Resume it to scan and approve.") }
-        if s.blocked.is_none() && has_changes(s) {
-            action(mut v,"confirm","Change & scan","arrow.clockwise",true,.ConfirmChange)
-        } else if s.blocked.is_none() { caption(mut v,"same","This is already the configured destination.") }
-    }
+fn change_detail(s:State,i:u64) -> str {
+    let before:Vec<str> = []
+    let after:Vec<str> = []
+    for root in s.jobs[i].targets { before.push(root.path.clone()) }
+    for n in 1..s.draft.len() { after.push(s.draft[n].path.clone()) }
+    let old = std.text.join(before,"\n")
+    let new = std.text.join(after,"\n")
+    "Previous:\n$old\n\nProposed:\n$new"
 }

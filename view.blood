@@ -1,10 +1,10 @@
 namespace psync
 
-const PAGES: [str;12] = ["Overview","Add folder","Activity","Duplicates","Synced Folders","Settings","Compare folders","History","Rename folder","Remove folder","Storage","Change destination"]
+const PAGES: [str;11] = ["Overview","Add folder","Activity","Duplicates","Synced Folders","Settings","Compare folders","History","","","Storage"]
 const STEPS: [str;4] = ["Source","Destinations","Options","Review"]
-const INK: u32 = 0x172031
-const SLATE: u32 = 0x5d6e85
-const BLUE: u32 = 0x0966d2
+const INK: u32 = 0x20232b
+const SLATE: u32 = 0x606b79
+const BLUE: u32 = 0x0769d7
 const GREEN: u32 = 0x107653
 const AMBER: u32 = 0x9e5006
 const WHITE: u32 = 0xffffff
@@ -32,7 +32,7 @@ fn symbol(mut v: ui.View<Msg>, key: str, name: str, size: f32, color: u32) {
 
 fn panel(mut v: ui.View<Msg>, bg: u32, border: u32, pad: f32) -> ui.StyleId {
     v.style(ui.Style {
-        bg: .Some(rgb(bg)), radius: 14.0, clip_children: true
+        bg: .Some(rgb(bg)), radius: 19.0, clip_children: true
         border: .Some(rgb(border)), border_w: 1.0, pad: ui.Insets.all(pad)
     })
 }
@@ -44,7 +44,8 @@ fn action(mut v: ui.View<Msg>, key: str, label: str, icon: str, primary: bool, m
         hover_bg: .Some(rgb(if primary { 0x0764dc } else { 0xf0f5fc }))
         pressed_bg: .Some(rgb(if primary { 0x005bb9 } else { 0xe2ecf9 }))
         border: .Some(rgb(if primary { BLUE } else { 0xd3dbe6 }))
-        border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(13.0,8.0)
+        border_w: 1.0, radius: 17.0, pad: ui.Insets.xy(13.0,8.0)
+        glass:.Pill,shadow_alpha:0.06,shadow_dy:2.0,shadow_blur:5.0
     })
     v.row(key,ui.Box { w:.Hug,h:.Fixed(34.0),style,gap:7.0,align:.Center }) { mut v =>
         v.on_click(msg.clone())
@@ -58,16 +59,45 @@ fn link(mut v: ui.View<Msg>, key: str, label: str, m: Msg) {
     v.on_click(m.clone())
 }
 
-fn nav(mut v: ui.View<Msg>, s: State, i: u64, icon: str) {
-    let selected = s.page == i || ((s.page == 1 || s.page == 6 || s.page == 8 || s.page == 9 || s.page == 11) && i == 4)
-    let style = v.style(ui.Style {
-        bg: .Some(rgb(if selected { 0xc8defb } else { 0xe6eef9 }))
-        hover_bg: .Some(rgb(0xd5e4f7)),radius: 9.0,pad: ui.Insets.xy(12.0,0.0)
+fn icon_button(mut v:ui.View<Msg>,key:str,icon:str,tip:str,msg:Msg) {
+    let style = v.style(ui.Style { radius:16.0,hover_bg:.Some(rgb(0xddeafa)),pressed_bg:.Some(rgb(0xc8ddf9)) })
+    v.row(key,ui.Box { w:.Fixed(32.0),h:.Fixed(32.0),align:.Center,justify:.Center,style }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe_click_label(tip)
+        symbol(mut v,"icon",icon,21.0,if msg is .Open(_,_) { BLUE } else { INK })
+    }
+}
+
+fn folder_toolbar(mut v:ui.View<Msg>,s:State) {
+    let glass = v.style(ui.Style {
+        bg:.Some(ui.Color.from_rgb(WHITE,0.82)),border:.Some(rgb(WHITE)),border_w:1.0,glass:.Pill
+        pad:ui.Insets.all(4.0),radius:20.0,shadow_alpha:0.09,shadow_dy:2.0,shadow_blur:7.0
     })
-    v.row("nav$i",ui.Box { h:.Fixed(38.0),align:.Center,gap:11.0,style }) { mut v =>
+    v.row("tools",ui.Box { w:.Hug,style:glass,gap:8.0,align:.Center }) { mut v =>
+        if !s.jobs.is_empty() { icon_button(mut v,"scan","arrow.clockwise","Scan for changes",.Preview) }
+        icon_button(mut v,"add","plus","Add folder",.Page(1))
+    }
+    if !s.jobs.is_empty() {
+        v.row("find",ui.Box { w:.Hug,style:glass,align:.Center }) { mut v =>
+            if s.searching {
+                let field = v.style(ui.Style { pad:ui.Insets.xy(9.0,5.0),font:ui.Font.sized(14.0,ui.FACE_REGULAR),color:.Some(rgb(INK)) })
+                v.field("query","Search folders",s.query,ui.FieldSpec { w:.Fixed(170.0),h:.Fixed(30.0),style:field },|move q| { Msg.Query(move q) })
+                icon_button(mut v,"close","xmark.circle","Close search",.Search)
+            } else { icon_button(mut v,"search","magnifyingglass","Search folders",.Search) }
+        }
+    }
+}
+
+fn nav(mut v: ui.View<Msg>, s: State, i: u64, icon: str) {
+    let selected = s.page == i || ((s.page == 1 || s.page == 6) && i == 4)
+    let style = v.style(ui.Style {
+        bg: if selected { .Some(ui.Color.from_rgb(WHITE,0.74)) } else { .None }
+        hover_bg: .Some(ui.Color.from_rgb(WHITE,0.55)),radius:17.0,pad: ui.Insets.xy(12.0,0.0)
+    })
+    v.row("nav$i",ui.Box { h:.Fixed(34.0),align:.Center,gap:11.0,style }) { mut v =>
         v.on_click(.Page(i))
-        symbol(mut v,"icon",icon,18.0,if selected { BLUE } else { 0x47729f })
-        text(mut v,"name",PAGES[i],14.0,ui.FACE_MEDIUM,if selected { BLUE } else { 0x31455e })
+        symbol(mut v,"icon",icon,18.0,BLUE)
+        text(mut v,"name",PAGES[i],14.0,if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR },INK)
         if i == 3 && !s.report.duplicates.is_empty() {
             v.space()
             caption(mut v,"n","${s.report.duplicates.len()}")
@@ -93,23 +123,28 @@ fn dot(mut v: ui.View<Msg>,color: u32) {
 
 fn sidebar(mut v: ui.View<Msg>,s: State) {
     let style = v.style(ui.Style {
-        bg:.Some(rgb(0xe6eef9)),pad:ui.Insets { top:44.0,left:15.0,right:15.0,bottom:18.0 }
+        bg:.Some(ui.Color.from_rgb(0xf5faff,0.66)),pad:ui.Insets { top:6.0,left:10.0,right:10.0,bottom:12.0 }
+        radius:23.0,glass:.Surface,border:.Some(ui.Color.from_rgb(WHITE,0.85)),border_w:1.0
+        shadow_blur:12.0,shadow_dy:3.0,shadow_alpha:0.07
     })
     v.col("side",ui.Box { w:.Fixed(226.0),h:.Fill,style,gap:3.0 }) { mut v =>
+        v.row("controls",ui.Box { align:.Center,h:.Fixed(36.0) }) { mut v =>
+            v.space()
+            icon_button(mut v,"hide","sidebar.left","Hide sidebar",.Sidebar)
+        }
         v.row("brand",ui.Box { align:.Center,gap:6.0,h:.Fixed(67.0) }) { mut v =>
-            v.icon("logo",s.bundle,ui.Size { w:51.0,h:51.0 },ui.IconSpec { kind:.File,tint:.Native })
-            text(mut v,"title","PSync",23.0,ui.FACE_BOLD,INK)
+            v.icon("logo",s.bundle,ui.Size { w:48.0,h:48.0 },ui.IconSpec { kind:.File,tint:.Native })
+            text(mut v,"title","PSync",18.0,ui.FACE_SEMIBOLD,INK)
         }
         nav(mut v,s,0,"square.grid.2x2")
-        nav(mut v,s,4,"arrow.left.arrow.right")
+        nav(mut v,s,4,"folder.fill")
         nav(mut v,s,3,"square.on.square")
-        nav(mut v,s,2,"clock")
+        nav(mut v,s,2,"waveform.path.ecg")
         nav(mut v,s,7,"clock.arrow.circlepath")
         v.scroll("storage",ui.Box { h:.Fill }) { mut v =>
             storage_sidebar(mut v,s)
         }
-        ui.kit.divider_h(mut v,"separator",.Light)
-        nav(mut v,s,5,"slider.horizontal.3")
+        nav(mut v,s,5,"gearshape")
     }
 }
 
@@ -153,30 +188,17 @@ fn approved(s: State) -> bool {
 }
 
 fn banner(mut v: ui.View<Msg>,s: State) {
-    let r = s.report
-    let warn = r.warnings > 0 || r.incomplete || (!s.preview && !s.completion.is_empty())
-    let good = s.preview && !warn && s.completion.ends_with("All copies verified")
-    let color = if warn { AMBER } else if good { GREEN } else { BLUE }
-    let bg = if warn { 0xfff6e8 } else if good { 0xeaf9f3 } else { 0xeef6ff }
-    let border = if warn { 0xf0ce98 } else if good { 0xb5e7d6 } else { 0xc8defb }
-    let icon = if warn { "exclamationmark.triangle" } else if good { "checkmark.circle" } else { "arrow.triangle.2.circlepath" }
-    let title = if s.paused { "Paused" }
-        else if s.busy { s.note.clone() }
-        else if s.jobs.is_empty() { "Choose your first folder" }
-        else if !s.completion.is_empty() { s.completion.clone() }
-        else { "Ready to scan" }
-    let verified = verified_count(s)
-    let detail = if s.busy && !s.progress.is_empty() { s.progress.clone() }
-        else if s.busy { "Checking file contents with SHA-256…" }
-        else if s.jobs.is_empty() { "Choose a source and destinations, then preview the changes." }
-        else if !s.preview { "Scan to check your backup locations." }
-        else { "${r.files} source files    ·    ${r.copied} copied    ·    $verified verified    ·    ${r.pending} pending" }
-    let style = panel(mut v,bg,border,18.0)
-    v.row("status",ui.Box { style,gap:14.0,align:.Center }) { mut v =>
-        symbol(mut v,"icon",icon,30.0,color)
-        v.col("summary",ui.Box { gap:5.0 }) { mut v =>
-            text(mut v,"title",title,16.0,ui.FACE_SEMIBOLD,color)
-            lines(mut v,detail,if s.busy { 615.0 } else { 415.0 },SLATE)
+    let title = overview_title(s)
+    let good = title == "All backups verified"
+    let warn = !s.busy && !good && (s.report.warnings > 0 || s.report.incomplete || s.report.failed > 0 || (!s.preview && !s.completion.is_empty()))
+    let icon = if warn { "exclamationmark.triangle.fill" } else if good { "checkmark.circle.fill" } else if s.paused { "pause.circle" } else { "arrow.triangle.2.circlepath" }
+    let style = panel(mut v,if warn { 0xfff6e8 } else { WHITE },if warn { 0xf0ce98 } else { LINE },15.0)
+    v.row("status",ui.Box { style,gap:12.0,align:.Center }) { mut v =>
+        symbol(mut v,"icon",icon,30.0,if warn { AMBER } else if good { GREEN } else { BLUE })
+        v.col("summary",ui.Box { gap:4.0 }) { mut v =>
+            text(mut v,"title",title,16.0,ui.FACE_SEMIBOLD,INK)
+            v.describe_heading()
+            lines(mut v,overview_detail(s),if s.busy { 615.0 } else { 415.0 },SLATE)
             if s.busy && progress_fraction(s.progress) is .Some(fraction) {
                 let cols: [ui.GridTrack;2] = [.Fr(std.num.max(0.001,fraction)),.Fr(std.num.max(0.001,1.0-fraction))]
                 v.grid("progress",ui.Box { h:.Fixed(6.0) },cols) { mut v =>
@@ -184,12 +206,15 @@ fn banner(mut v: ui.View<Msg>,s: State) {
                     v.rect("rest",ui.Box { h:.Fixed(6.0),style:v.style(ui.Style { bg:.Some(rgb(0xd8e7fc)),radius:3.0 }) })
                 }
             }
-            if s.preview {
-                let time = if s.duration == 0 { "<1s" } else { "${s.duration}s" }
-                caption(mut v,"time","${s.scanned}    ·    $time    ·    ${r.warnings} warnings")
+        }
+        if s.preview {
+            v.row("details",ui.Box { w:.Hug,align:.Center,gap:4.0,pad:ui.Insets.all(8.0) }) { mut v =>
+                v.on_click(.Page(2))
+                v.describe_click_label("View backup details")
+                text(mut v,"label",if warn { "Review" } else { "Details" },14.0,ui.FACE_MEDIUM,BLUE)
+                symbol(mut v,"go","chevron.right",13.0,BLUE)
             }
         }
-        if s.preview { action(mut v,"details","View details","",false,.Page(2)) }
         if retry_mode(s).is_some() { action(mut v,"retry","Retry sync","arrow.clockwise",false,.Retry) }
     }
 }
@@ -226,7 +251,7 @@ fn job_list(mut v: ui.View<Msg>,s: State) {
             let status = summary_status(s,i)
             let color = match status {
                 "Verified" => GREEN
-                "Not checked" | "Paused" | "Empty" | "Offline" => SLATE
+                "Not checked" | "Paused" | "Empty" | "Offline" | "Unchanged" => SLATE
                 "Pending" => BLUE
                 "Failed" => 0xb52623
                 _ => AMBER
@@ -271,16 +296,29 @@ fn overview(mut v: ui.View<Msg>,s: State) {
 }
 
 fn draw(_id: u64,s: State,mut v: ui.View<Msg>) {
-    let root = v.style(ui.Style { bg:.Some(rgb(0xf9fafc)) })
+    let root = v.style(ui.Style {
+        gradient:.Some(ui.Gradient { from:rgb(0xc9e1fc),to:rgb(0xf6f7fc) })
+        bg:.Some(rgb(0xe5effc))
+    })
     let cmd = ui.Mods { cmd:true }
     v.key(.Char('n'),cmd,.Page(1))
     v.key(.Char('r'),cmd,.Preview)
     v.key(.Char(','),cmd,.Page(5))
-    v.row("window",ui.Box { style:root,h:.Fill }) { mut v =>
-        sidebar(mut v,s)
-        v.col("page",ui.Box { h:.Fill,pad:ui.Insets { top:30.0,left:34.0,right:34.0,bottom:18.0 },gap:20.0 }) { mut v =>
-            v.row("toolbar",ui.Box { align:.Center,gap:10.0 }) { mut v =>
-                text(mut v,"title",if s.page == 1 && s.editing.is_some() { "Edit folder" } else { PAGES[s.page] },28.0,ui.FACE_BOLD,INK)
+    if s.editing.is_some() || s.page == 1 { v.key(.Escape,ui.Mods {},.Clear) }
+    else if s.page == 4 {
+        v.key(.Char('f'),cmd,.Search)
+        if s.searching { v.key(.Escape,ui.Mods {},.Search) }
+    }
+    v.stack("app",ui.Box { w:.Fill,h:.Fill }) { mut v =>
+      v.row("window",ui.Box { style:root,h:.Fill,w:.Fill,pad:ui.Insets.all(9.0) }) { mut v =>
+        if !s.compact { sidebar(mut v,s) }
+        v.col("page",ui.Box { w:.Fill,h:.Fill,pad:ui.Insets { top:5.0,left:23.0,right:16.0,bottom:14.0 },gap:17.0 }) { mut v =>
+            v.row("toolbar",ui.Box { h:.Fixed(48.0),align:.Center,gap:10.0 }) { mut v =>
+                if s.compact {
+                    v.rect("traffic",ui.Box { w:.Fixed(54.0) })
+                    icon_button(mut v,"show","sidebar.left","Show sidebar",.Sidebar)
+                }
+                text(mut v,"title",PAGES[s.page],19.0,ui.FACE_SEMIBOLD,INK)
                 v.space()
                 if s.busy {
                     if !s.stopping {
@@ -291,15 +329,15 @@ fn draw(_id: u64,s: State,mut v: ui.View<Msg>) {
                 else if s.page == 10 {
                     if !s.jobs.is_empty() { action(mut v,"scan","Scan for changes","arrow.clockwise",false,.Preview) }
                 }
-                else if s.page == 1 || s.page >= 8 { action(mut v,"cancel","Cancel","",false,.Clear) }
-                else if s.page == 4 { action(mut v,"new","Add folder","plus",true,.Page(1)) }
+                else if s.page == 1 { action(mut v,"cancel","Cancel","",false,.Clear) }
+                else if s.page == 4 { folder_toolbar(mut v,s) }
                 else if s.page == 6 { action(mut v,"return","Synced Folders","chevron.left",false,.Page(4)) }
                 else if !s.jobs.is_empty() && s.page < 4 {
                     action(mut v,"scan","Scan for changes","arrow.clockwise",false,.Preview)
                     if approved(s) { action(mut v,"sync","Sync now","arrow.left.arrow.right",true,.Sync) }
                 }
             }
-            if !s.busy && !s.note.is_empty() { text(mut v,"note",s.note,13.0,ui.FACE_MEDIUM,AMBER) }
+            if !s.busy && s.editing.is_none() && !s.note.is_empty() { text(mut v,"note",s.note,13.0,ui.FACE_MEDIUM,AMBER) }
             v.scroll("body${s.page}-${s.step}-${s.offset}-${s.target}-${s.filter}-${s.disk}",ui.Box { h:.Fill }) { mut v =>
                 v.col("content",ui.Box { gap:16.0 }) { mut v =>
                     match s.page {
@@ -309,22 +347,14 @@ fn draw(_id: u64,s: State,mut v: ui.View<Msg>) {
                         5 => settings(mut v,s)
                         6 => comparison(mut v,s)
                         7 => history_view(mut v,s)
-                        8 | 9 => confirm_folder(mut v,s)
                         10 => storage_view(mut v,s)
-                        11 => change_view(mut v,s)
                         _ => activity(mut v,s)
                     }
                 }
             }
             if s.page == 1 { wizard_footer(mut v,s) }
-            else {
-                v.row("footer",ui.Box { gap:7.0,align:.Center }) { mut v =>
-                    symbol(mut v,"clock","clock",14.0,SLATE)
-                    caption(mut v,"scan",if s.preview { "Last scan at ${s.scanned}" } else if s.busy { "Scan in progress" } else { "No current scan" })
-                    v.space()
-                    caption(mut v,"monitor","Continuous monitoring off")
-                }
-            }
         }
+      }
+      if s.editing is .Some(i) { edit_sheet(mut v,s,i) }
     }
 }

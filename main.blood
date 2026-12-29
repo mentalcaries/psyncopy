@@ -2,12 +2,11 @@ namespace psync
 
 @derive(Eq)
 enum Msg {
-    Page(u64), Pick(u64), Drop(u64), Step(u64), Manual, Clear, Save, Remove(u64),
+    Page(u64), Pick(u64), Drop(u64), Step(u64), Manual, Clear, Save,
     Preview, Sync, Approve(u64), Toggle(u64), Tick, Stop, Quit, Next, Back, Pause,
     Open(u64,u64), OpenAll(u64), Pair(u64,u64), Compare(u64), Check(u64), Run(u64),
-    More(u64), Edit(u64), Rename(u64), Suspend(u64), Target(u64), Filter(u64),
-    Name(str), SaveName, Notify, ConfirmRemove, Retry,
-    Disk(u64), Previous, Change(u64,u64), Past(u64), PairCompare(u64,u64), ConfirmChange
+    More(u64), Expand(u64), Target(u64), Filter(u64), Search, Query(str), Sidebar, Age,
+    Notify, Incremental, Retry, Disk(u64), Previous, Past(u64), PairCompare(u64,u64)
 }
 
 struct State {
@@ -35,9 +34,14 @@ struct State {
     verified: Map<str,str> = Map.new()
     history_ok: bool = true
     notifications: bool = false
-    more: Option<u64> = .None
+    incremental: bool = false
+    disclosure:Map<str,bool> = Map.new()
+    query:str = ""
+    searching:bool = false
+    compact:bool = false
+    checked_at:u64 = 0
+    now:u64 = 0
     editing: Option<u64> = .None
-    name: str = ""
     selected: u64 = 0
     target: u64 = 0
     filter: u64 = 0
@@ -47,7 +51,6 @@ struct State {
     expanded: bool = false
     origins: Vec<Option<Root>> = []
     blocked: Option<u64> = .None
-    direct: bool = false
 }
 
 fn accept(s: State, path: str,index:u64) -> bool {
@@ -77,7 +80,8 @@ fn begin(mut s: State, mode: i32) needs { Mac, std.sys.Clock } {
     s.stopping = false
     s.progress = ""
     s.completion = ""
-    s.more = .None
+    s.query = ""
+    s.searching = false
     s.compare_after = false
     s.busy = Mac.start(mode,std.json.encode(s.jobs)) == 1
     s.preview = false
@@ -101,19 +105,15 @@ fn reset_form(mut s: State) {
     s.draft.clear()
     s.origins.clear()
     s.blocked = .None
-    s.direct = false
     s.step = 0
     s.manual = false
     s.editing = .None
-    s.more = .None
-    s.name = ""
 }
 
 fn invalidate(mut s: State) {
     s.preview = false
     s.report = Report {}
     s.completion = ""
-    s.more = .None
     refresh_storage(mut s)
 }
 
@@ -135,7 +135,8 @@ priv fn finder(mut s: State,i: u64,source: bool,all: bool,k: Option<u64>) needs 
 
 fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui.desktop.Host, std.sys.Fs, std.sys.Clock } {
     if s.busy && !(m is .Tick) && !(m is .Stop) && !(m is .Quit) && !(m is .Pause) { return }
-    if (s.page == 11 || s.blocked.is_some()) && !(m is .Clear | .Quit | .Pick(_) | .ConfirmChange) {
+    if s.editing.is_some() && !(m is .Clear | .Quit | .Pick(_) | .Drop(_) | .Manual | .Save) { return }
+    if s.blocked.is_some() && !(m is .Clear | .Quit | .Pick(_)) {
         s.note = "Choose a valid folder or cancel this edit before continuing."
         return
     }
@@ -148,15 +149,30 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
             }
             cmds.quit()
         }
-        .Stop => { s.stopping = true; Mac.stop(); s.note = "Stopping…" }
+        .Stop => {
+            if !s.busy || s.stopping { return }
+            if s.mode != 0 && Desktop.confirm(1,"","") != 1 { return }
+            s.stopping = true
+            s.paused = false
+            Mac.stop()
+            s.note = "Stopping…"
+        }
         .Pause => {
             if !s.busy || s.stopping { return }
             s.paused = !s.paused
             Desktop.pause(if s.paused { 1 } else { 0 })
         }
         .Tick => tick(mut s)
+        .Age => s.now = std.sys.Clock.now()
+        .Sidebar => s.compact = !s.compact
+        .Expand(i) => toggle_folder(mut s,i)
+        .Search => { s.searching = !s.searching; s.query = "" }
+        .Query(q) => s.query = q.clone()
         .Page(i) => {
             reset_form(mut s)
+            s.query = ""
+            s.searching = false
+            s.now = std.sys.Clock.now()
             s.page = i
             if i == 7 { s.selected = s.jobs.len() }
             s.offset = 0
@@ -165,7 +181,7 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
         .Next => s.offset += 30
         .Back => { if s.offset >= 30 { s.offset -= 30 } }
         .Clear => {
-            let changed = s.page == 11 || s.blocked.is_some()
+            let changed = s.blocked.is_some()
             reset_form(mut s)
             s.page = if s.jobs.is_empty() { 0 } else { 4 }
             s.note = if changed { "Change cancelled. The original locations are still configured." } else { "" }
@@ -201,7 +217,7 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
         }
         .OpenAll(i) => finder(mut s,i,true,true,.None)
         .Pair(i,k) => finder(mut s,i,true,false,.Some(k))
-        .More(i) => { s.more = if s.more == .Some(i) { .None } else { .Some(i) } }
+        .More(i) => manage_menu(mut s,i)
         .Target(i) => { s.target = i; s.filter = 0; s.offset = 0 }
         .Filter(i) => { s.filter = i; s.offset = 0 }
         .Compare(i) | .Check(i) => {
@@ -221,6 +237,14 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
                 begin(mut s,(i+3).to_i32())
             }
         }
+        .Incremental => {
+            let value = if s.incremental { "off" } else { "on" }
+            if (try std.sys.write_text("${s.dir}/incremental",value)).is_err() {
+                s.note = "Could not save the scan preference."
+                return
+            }
+            s.incremental = !s.incremental
+        }
         .Notify => {
             let value = if s.notifications { "off" } else { "on" }
             if (try std.sys.write_text("${s.dir}/notifications",value)).is_err() {
@@ -229,49 +253,6 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
             }
             s.notifications = !s.notifications
             if s.notifications { Desktop.notify("PSync notifications enabled") }
-        }
-        .Suspend(i) => {
-            if i >= s.jobs.len() { return }
-            let prev = s.jobs[i].suspended
-            s.jobs[i].suspended = .Some(!(prev ?? false))
-            if !save(mut s) { s.jobs[i].suspended = prev; return }
-            invalidate(mut s)
-            s.note = if prev ?? false { "Folder resumed. Scan to refresh." } else { "Folder paused. Future runs will skip it." }
-        }
-        .Edit(i) => {
-            if i >= s.jobs.len() { return }
-            load_edit(mut s,i)
-            s.page = 1
-            s.note = "Saving changes requires a new preview and approval."
-        }
-        .Change(i,k) => {
-            if i >= s.jobs.len() || k >= s.jobs[i].targets.len() { return }
-            load_edit(mut s,i)
-            s.direct = true
-            s.target = k
-            s.selected = i
-            if !pick_folder(mut s,k+1) && s.blocked.is_none() { reset_form(mut s); return }
-            s.page = 11
-        }
-        .Rename(i) => {
-            if i >= s.jobs.len() { return }
-            s.selected = i
-            s.page = 8
-            s.note = ""
-            s.name = job_name(s.jobs[i])
-        }
-        .Name(value) => s.name = value.clone()
-        .SaveName => {
-            let i = s.selected
-            let value = s.name.trim()
-            if value.is_empty() || value.len() > 96 { s.note = "Enter a short display name."; return }
-            if i >= s.jobs.len() { return }
-            let old = s.jobs[i].name.clone()
-            s.jobs[i].name = .Some(value.clone())
-            if !save(mut s) { s.jobs[i].name = move old; return }
-            reset_form(mut s)
-            s.page = 4
-            s.note = ""
         }
         .Step(i) => { s.step = i; s.note = "" }
         .Manual => s.manual = !s.manual
@@ -285,30 +266,22 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
             if s.blocked is .Some(n) && index != n { s.note = "Retry the rejected selection or cancel."; return }
             let _ = pick_folder(mut s,index)
         }
-        .Save | .ConfirmChange => {
+        .Save => {
             if s.blocked.is_some() || s.draft.len() < 2 { return }
-            if m is .Save && has_changes(s) { s.page = 11; s.note = ""; return }
+            if s.editing is .Some(i) {
+                if has_changes(s) {
+                    if Desktop.confirm(2,job_name(s.jobs[i]),change_detail(s,i)) != 1 { return }
+                } else if same_root(s.jobs[i].source,s.draft[0]) {
+                    reset_form(mut s)
+                    s.note = ""
+                    return
+                }
+            }
             if !commit_draft(mut s) { return }
             let warning = s.note.clone()
             reset_form(mut s)
             begin(mut s,0)
             if !warning.is_empty() { s.note = warning.clone() }
-        }
-        .Remove(i) => {
-            if i >= s.jobs.len() { return }
-            s.page = 9
-            s.selected = i
-            s.note = ""
-        }
-        .ConfirmRemove => {
-            let i = s.selected
-            if i >= s.jobs.len() { return }
-            let prev = s.jobs.clone()
-            let _ = s.jobs.remove(i) ?? { return }
-            if !save(mut s) { s.jobs = move prev; return }
-            invalidate(mut s)
-            s.note = "Folder removed from PSync. Files remain in place."
-            s.page = 4
         }
         .Preview => begin(mut s,0)
         .Sync => begin(mut s,2)
@@ -322,7 +295,7 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
             if !save(mut s) { s.jobs[i].manual = old; return }
             // Launch scope depends on these preferences. Don't widen a retry.
             if s.mode == 1 && s.report.failed > 0 { invalidate(mut s) }
-            s.note = "Launch preference saved."
+            s.note = ""
         }
         .Approve(i) => {
             if !s.preview || i >= s.jobs.len() || i >= s.report.summaries.len() || !s.report.summaries[i].complete || (s.jobs[i].suspended ?? false) { return }
@@ -345,11 +318,15 @@ fn shell(s: State, mut sh: ui.app.Shell<u64,Msg>) {
     sh.on_close(.Quit)
     sh.on_quit(.Quit)
     if s.busy { sh.every("worker",std.time.millis(400),.Tick) }
+    else if (s.page == 0 || s.page == 4) && s.preview { sh.every("age",std.time.millis(30000),.Age) }
 }
 
 fn launch(dir: str, jobs: Vec<Job>) -> u8 needs { Mac, Desktop, std.sys.Clock, std.sys.Fs, ui.WindowHost, ui.desktop.Host } {
     let s = State { dir: dir.clone(), jobs: jobs.clone(), bundle: info(0) }
+    let prefs = std.sys.Fs.read_text("$dir/disclosure.json") ?? "{}"
+    if (try std.json.decode<Map<str,bool>>(prefs)) is .Ok(d) { s.disclosure = d.clone() }
     s.notifications = (std.sys.Fs.read_text("$dir/notifications") ?? "off") == "on"
+    s.incremental = (std.sys.Fs.read_text("$dir/incremental") ?? "off") == "on"
     if std.sys.Fs.exists("$dir/history.json") ?? true {
         let data = std.sys.Fs.read_text("$dir/history.json") ?? ""
         if (try std.json.decode<Logbook>(data)) is .Ok(log) {
@@ -390,9 +367,14 @@ pub fn main() -> u8 {
                 let parent = Mac.parent()
                 if parent <= 1 || args[2] != "$parent" { return 4 }
                 if Mac.expected(std.json.encode(jobs),args[3]) != 1 { return 9 }
-                let result = run_jobs(jobs,std.num.parse_u64(args[1]) ?? 0)
+                Mac.resume_dir(dir)
+                let mode = std.num.parse_u64(args[1]) ?? 0
+                let quick = (std.sys.Fs.read_text("$dir/incremental") ?? "off") == "on"
+                Mac.index_begin(dir,std.json.encode(jobs),if !quick { 0 } else if mode == 1 { 1 } else { 2 })
+                let result = run_jobs(jobs,mode)
                 let path = "$dir/report-$parent.json"
                 if (try std.sys.write_text(path,std.json.encode(result))).is_err() { return 5 }
+                Mac.index_end(if result.incomplete || result.failed > 0 || Mac.cancelled() != 0 { 0 } else { 1 })
                 return 0
             }
             launch(dir,jobs)

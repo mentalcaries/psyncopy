@@ -162,7 +162,7 @@ fn comparison(mut v: ui.View<Msg>, s: State) {
             cmp_chip(mut v,"filter$i","${CMP_FILTERS[i]}  ${counts[i]}",i == active,.Filter(i))
         }
     }
-    caption(mut v,"filterhelp","Relative paths inside the source and destination. Existing files are never replaced.")
+    caption(mut v,"filterhelp",if d.cached > 0 { "${d.cached} unchanged using saved checksums. Choose Check for full verification." } else { "Relative paths inside the source and destination. Existing files are never replaced." })
     if rows.is_empty() {
         caption(mut v,"empty","No files have been compared at this destination yet.")
         return

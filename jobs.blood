@@ -22,8 +22,8 @@ fn folder_row(mut v: ui.View<Msg>,root: Root,index: u64,editable: bool) {
         let icon = if index == 0 { "folder.fill" } else { "externaldrive" }
         symbol(mut v,"icon",icon,30.0,BLUE)
         v.col("path",ui.Box { gap:5.0 }) { mut v =>
-            text(mut v,"kind",if index == 0 { "Source folder" } else { "Destination $index" },14.0,ui.FACE_SEMIBOLD,INK)
-            lines(mut v,root.path,if editable { 365.0 } else { 545.0 },SLATE)
+            text(mut v,"kind",if index == 0 { "Source" } else { "Destination" },14.0,ui.FACE_SEMIBOLD,INK)
+            lines(mut v,root.path,if editable { 304.0 } else { 545.0 },SLATE)
         }
         if editable {
             action(mut v,"change","Change folder…","",false,.Pick(index))
@@ -105,18 +105,22 @@ fn settings(mut v: ui.View<Msg>,s: State) {
         }
     }
     caption(mut v,"stop","Quitting stops all activity. PSync does not install a background service.")
+    blue_switch(mut v,"incremental","Use incremental scans on launch",s.incremental,.Incremental)
+    lines(mut v,"Reuse recent checksums for unchanged files for up to 24 hours. Scan for changes always verifies file contents.",610.0,SLATE)
     blue_switch(mut v,"notify","Notify me when scans and backups finish",s.notifications,.Notify)
-    caption(mut v,"version","PSync 0.3.1    ·    ⌘N  Add folder      ⌘R  Scan      ⌘,  Settings      ⌘Q  Quit")
+    caption(mut v,"version","PSync 0.3.3    ·    ⌘N  Add folder      ⌘R  Scan      ⌘,  Settings      ⌘Q  Quit")
 }
 
 fn activity(mut v: ui.View<Msg>,s: State) {
     let duplicates = s.page == 3
     let rows = if duplicates { s.report.duplicates } else { s.report.details }
     if duplicates {
-        caption(mut v,"help","Identical content in source folders. Expected backup copies are excluded. No files are removed.")
-    } else { caption(mut v,"help","Latest scan and transfer results. Conflicting files are left untouched.") }
+        caption(mut v,"help",if s.report.reused > 0 { "Possible duplicates based on saved checksums. Run a full scan to confirm." } else { "Identical content in source folders. Expected backup copies are excluded. No files are removed." })
+    } else if s.preview {
+        run_details(mut v,s)
+    }
     if rows.is_empty() {
-        caption(mut v,"empty",if s.preview { "No entries for this scan." } else { "Run a scan to see results." })
+        if duplicates || !s.preview { caption(mut v,"empty",if s.preview { "No entries for this scan." } else { "Run a scan to see results." }) }
         return
     }
     let end = std.num.min(rows.len(),s.offset+30)

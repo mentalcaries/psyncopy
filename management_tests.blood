@@ -1,0 +1,34 @@
+namespace psync
+
+test "disclosure and search keep the original folder identity and approval" {
+    provide { std.sys.Host,Mac } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let config = fixture(temp.join("config")?)?
+        let source = fixture(temp.join("photos")?)?
+        let backup = fixture(temp.join("BackupDisk")?)?
+        let s = State { dir:config.path.clone(),jobs:[
+            Job { source:source.clone(),targets:[backup.clone()],approved:true,name:.Some("Maeterna") }
+        ] }
+        assert folder_matches(s.jobs[0]," MAET ")
+        assert folder_matches(s.jobs[0],"photos")
+        assert folder_matches(s.jobs[0],"backupdisk")
+        assert !folder_matches(s.jobs[0],"missing-query")
+        assert folder_expanded(s,0)
+        toggle_folder(mut s,0)
+        assert !folder_expanded(s,0)
+        let saved = std.json.decode<Map<str,bool>>(std.sys.Fs.read_text("${config.path}/disclosure.json")?)?
+        assert saved.lookup(source.id) == .Some(false)
+        assert s.jobs[0].approved
+        assert !std.sys.Fs.exists("${config.path}/jobs.json")?
+    }
+}
+
+test "relative scan age requires a current preview" {
+    let s = State { dir:"",checked_at:1,now:120000000001 }
+    assert scan_age(s).is_empty()
+    s.preview = true
+    assert scan_age(s) == "2 min ago"
+    s.now = 1
+    assert scan_age(s) == "Just now"
+}
