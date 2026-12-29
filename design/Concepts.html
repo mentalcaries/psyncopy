@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>PSync — macOS design studies</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#dce7f6;color:#172031;font:14px -apple-system,BlinkMacSystemFont,sans-serif;-webkit-font-smoothing:antialiased}
+main{width:1280px;height:860px;display:grid;place-items:center;background:radial-gradient(ellipse at 13% 100%,#99c7fa,transparent 60%),radial-gradient(ellipse at 100% 0,#97e3e1,transparent 55%),linear-gradient(135deg,#c4ddff,#eef1ff 55%,#b1c6ff)}
+article{width:1140px;height:740px;border-radius:21px;overflow:hidden;display:flex;box-shadow:0 28px 44px -12px #16356045,0 4px 12px #22305214,0 0 0 1px #07132626;background:#f9fafc}
+aside{width:229px;flex:none;background:linear-gradient(160deg,#e5effa,#e6edf8 64%,#dde7f6);padding:20px 15px;display:flex;flex-direction:column;border-right:1px solid #142a4e16}
+.lights{display:flex;gap:8px;margin:0 0 29px 7px}
+.lights i{width:13px;height:13px;border-radius:100%;background:#ff6058;box-shadow:inset 0 0 0 1px #0001}
+.lights i+i{background:#ffbe30}.lights i:last-child{background:#28c941}
+header,.row,nav,button,.label,footer,.steps,.pair,h2{display:flex;align-items:center}
+header{font-size:23px;letter-spacing:-.9px;font-weight:680;gap:6px;margin:0 0 26px 2px}
+header img{width:51px}
+svg{height:19px;width:19px;flex:none;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+nav{gap:11px;height:38px;padding:0 12px;color:#32435a;font-weight:500;margin:1px 0;border-radius:9px}
+nav svg{color:#45709e}nav.on{background:#c7ddfb;color:#075ac4;font-weight:640}nav.on svg{color:inherit}
+aside small{font-size:12px;font-weight:630;color:#677891;margin:30px 12px 8px}
+.push,nav em,.right{margin-left:auto}nav em{font-size:11px;font-style:normal;background:#d6e1f1;border-radius:11px;padding:2px 7px}
+.dot{display:inline-block;flex:none;width:8px;height:8px;border-radius:50%;background:#1aba80;margin-left:auto}
+.bottom{margin-top:auto}hr{border:none;border-top:1px solid #213b5c1a;margin:12px 0;width:100%}
+section{flex:1;padding:30px 34px 20px;display:flex;flex-direction:column}
+h1,h2,p{margin:0}h1{font-size:28px;letter-spacing:-1px;font-weight:670}
+h2{font-size:17px;letter-spacing:-.4px;font-weight:650;margin:25px 0 13px}
+button{border:1px solid #18264521;border-radius:8px;background:white;padding:0 13px;height:33px;gap:7px;font:550 13px -apple-system;color:#223049;box-shadow:0 1px 2px #0f23310b,0 1px 4px #0f233108;white-space:nowrap}
+button{font-family:inherit}button svg{width:16px;height:16px}
+.blue{background:linear-gradient(#2786fb,#106bed);border-color:#0066da;color:white;box-shadow:0 1px 3px #0670e62b,inset 0 1px #ffffff29}
+.row{gap:10px}.muted,p,footer{color:#637087;font-size:13px;line-height:1.5}
+.alert{background:#fff6e8;border:1px solid #efce96;border-radius:14px;padding:19px 20px;margin-top:23px;gap:15px}
+.alert strong{color:#803e0c;font-size:16px;letter-spacing:-.25px}
+.alert p{margin-top:4px;color:#885728}.alert>svg{width:32px;height:32px;color:#d97805}
+.alert button{border-color:#e2bd82;color:#8c490a;background:#fffdf8}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.card{background:white;border:1px solid #dfe4ec;border-radius:14px;box-shadow:0 2px 4px #0b2a5810;overflow:hidden}
+.drive{padding:17px 17px 15px}.drive svg{width:40px;height:40px;stroke-width:1.3}
+.drive b{font-weight:620;font-size:15px;letter-spacing:-.2px}.drive p{font-size:12px}
+.track{height:6px;background:#e9edf5;border-radius:5px;overflow:hidden;margin:16px 0 9px}
+.track i{display:block;height:100%;background:linear-gradient(90deg,#4286f8,#459eff);border-radius:5px}
+.drive .bottom{font-size:12px;color:#748094}.drive .bottom strong{font-weight:570;color:#263851}
+.link{color:#0c69db;font-size:13px;font-weight:550;letter-spacing:0;gap:4px}
+.link svg{width:16px;height:16px}
+.table>div{display:grid;grid-template-columns:1.4fr 1.13fr 1fr 34px;align-items:center;padding:0 17px;min-height:59px;border-top:1px solid #e8ecf2;font-size:13px;color:#495971}
+.table>div:first-child{min-height:34px;font-size:12px;font-weight:550;color:#6d788b;background:#f3f6fa;border:0}
+.table .row b{font-size:14px;font-weight:590;color:#1d283b}
+.table .row>svg{width:29px;height:29px;color:#2194f3}.table .row p{font-size:12px}
+.label{gap:6px;color:#12805a;font-weight:520}.label svg{width:16px;height:16px}
+.amber{color:#b85c07}.dots{justify-self:end;color:#718197;letter-spacing:2px;font-weight:700}
+footer{margin-top:auto;gap:7px;font-size:12px}footer svg{width:15px;height:15px}
+.steps{gap:11px;margin:25px 0 30px;color:#758199;font-size:13px;font-weight:550}
+.steps i{flex:1;background:#dbe1ea;height:1px}
+.steps b{display:grid;place-items:center;background:#e8ecf3;color:#667891;border-radius:50%;width:25px;height:25px}
+.steps b.current,.check{background:#1674ed;color:white}.steps b.done{background:#dfeefe;color:#086ce9}
+.steps b svg{width:15px}.active{color:#0969db}
+.form{padding:23px 24px}.form h2{margin:0 0 4px;font-size:20px}
+.form .row.path{border:1px solid #dbe2ec;border-radius:11px;padding:16px;margin-top:14px;gap:14px}
+.form .row.path.selected{background:#f4f9ff;border-color:#8cbefc}
+.path>svg{width:36px;height:36px}.path p{margin-top:4px}
+.check{display:grid;place-items:center;width:18px;height:18px;border-radius:5px}.check svg{width:14px;stroke-width:2.8}
+.form .link{margin:17px 2px 0}.form .hint{margin-top:18px;padding-top:17px;border-top:1px solid #e1e7ef}
+.form .hint svg{color:#1674ed}.source{margin-bottom:20px;gap:12px}
+.source>svg{height:35px;width:35px}.source p{margin-top:2px}
+.formfoot{margin-top:auto;border-top:1px solid #e0e5ed;padding:19px 0 6px}
+</style>
+<svg style="position:absolute;width:0;height:0" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<linearGradient id="silver" x2=".2" y2="1"><stop stop-color="#f6fbff"/><stop offset="1" stop-color="#a7b5c5"/></linearGradient>
+<linearGradient id="display" x2=".8" y2="1"><stop stop-color="#85f0fd"/><stop offset=".5" stop-color="#268dff"/><stop offset="1" stop-color="#342da0"/></linearGradient>
+<linearGradient id="cyan" x2=".1" y2="1"><stop stop-color="#74d8ff"/><stop offset="1" stop-color="#1c9bf7"/></linearGradient>
+<symbol id="grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+<symbol id="sync" viewBox="0 0 24 24"><path d="M3 8h17l-4-4M21 16H4l4 4"/></symbol>
+<symbol id="archive" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="5" rx="1.5"/><path d="M4 9v10q0 2 2 2h12q2 0 2-2V9M10 13h4"/></symbol>
+<symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M5 16q-2 0-2-3V6q0-3 3-3h7q3 0 3 2"/></symbol>
+<symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></symbol>
+<symbol id="settings" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 18h10m4 0h4"/><circle cx="9" cy="6" r="2.5"/><circle cx="15" cy="18" r="2.5"/></symbol>
+<symbol id="mac" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="13" rx="2"/><path d="M2 20h20"/></symbol>
+<symbol id="drive" viewBox="0 0 24 24"><path d="m2 14 3-9h14l3 9M6 16h1"/><rect x="2" y="13" width="20" height="7" rx="2"/></symbol>
+<symbol id="nas" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="8" rx="2"/><rect x="3" y="13" width="18" height="8" rx="2"/><path d="M7 7h1m-1 10h1"/></symbol>
+<symbol id="retry" viewBox="0 0 24 24"><path d="M20 10a8.5 8.5 0 1 0-.8 7M20 4v6h-6"/></symbol>
+<symbol id="plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 6"/></symbol>
+<symbol id="ok" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m7 12 3.5 3.5L17 9"/></symbol>
+<symbol id="warning" viewBox="0 0 24 24"><path d="M10 4q2-3.5 4 0l8 14q1.5 3-2 3H4q-3.5 0-2-3Z"/><path d="M12 9v4m0 4v.1" stroke-width="2.3"/></symbol>
+<symbol id="folder" viewBox="0 0 40 40" stroke="none"><path fill="#168ee9" d="M2 11q0-4 4-4h9l5 4h14q4 0 4 4v15H2Z"/><path fill="#d6f4ff" d="M4 13h32v16H4Z"/><rect x="2" y="14" width="36" height="20" rx="4" fill="url(#cyan)"/></symbol>
+<symbol id="computer" viewBox="0 0 48 48" stroke="none"><rect x="4" y="7" width="40" height="30" rx="4" fill="#344359"/><rect x="6" y="9" width="36" height="26" rx="2" fill="url(#display)"/><path fill="#80f7ed" opacity=".56" d="M6 34Q13 15 42 13Q28 16 18 35H6Z"/><path fill="url(#silver)" d="M0 36h48q0 5-6 5H6q-6 0-6-5"/><path stroke="#8091a2" d="M19 37h10"/></symbol>
+<symbol id="ssd" viewBox="0 0 48 48" stroke="none"><path fill="#606f83" d="M4 29h40v9q0 4-5 4H9q-5 0-5-4Z"/><path fill="url(#silver)" stroke="#a5b4c6" stroke-width=".8" d="M8 10q.6-4 5-4h22q4.4 0 5 4l4 21q.6 4-4 4H8q-4.6 0-4-4Z"/><path stroke="#233552" stroke-width="2.4" d="M10 38h14"/><circle cx="37" cy="38" r="1.5" fill="#70ffbe"/></symbol>
+<symbol id="server" viewBox="0 0 48 48" stroke="none"><rect x="3" y="5" width="42" height="38" rx="5" fill="#485970"/><rect x="3" y="4" width="42" height="37" rx="5" fill="url(#silver)"/><g fill="#394862"><rect x="7" y="8" width="10" height="29" rx="2"/><rect x="19" y="8" width="10" height="29" rx="2"/></g><path d="M12 13v18m12-18v18" stroke="#202e42" stroke-width="2.5"/><path d="M35 12h3m-3 5h3m-3 5h3" stroke="#14986d" stroke-width="2.2"/><circle cx="36.5" cy="32" r="3" fill="#445369"/></symbol>
+</defs></svg>
+<main><article>
+<aside>
+<div class="lights"><i></i><i></i><i></i></div>
+<header><img src="PSync.png" alt="">PSync</header>
+<nav class="on"><svg><use href="#grid"/></svg>Overview</nav>
+<nav><svg><use href="#sync"/></svg>Backup Jobs</nav>
+<nav><svg><use href="#archive"/></svg>Archive</nav>
+<nav><svg><use href="#copy"/></svg>Duplicates<em>3</em></nav>
+<nav><svg><use href="#clock"/></svg>Activity</nav>
+<small>Storage</small>
+<nav><svg><use href="#mac"/></svg>This Mac<i class="dot"></i></nav>
+<nav><svg><use href="#drive"/></svg>Photo SSD<i class="dot"></i></nav>
+<nav><svg><use href="#nas"/></svg>Home NAS<i class="dot"></i></nav>
+<div class="bottom"><hr><nav><svg><use href="#settings"/></svg>Settings</nav></div>
+</aside>
+<section>
+<div class="row"><h1>Overview</h1><button class="push"><svg><use href="#retry"/></svg>Scan for changes</button><button class="blue"><svg><use href="#sync"/></svg>Sync now</button></div>
+<div class="row alert"><svg><use href="#warning"/></svg><div><strong>6 files couldn’t be copied to Home NAS</strong><p>Maeterna · All 6 originals remain on this Mac.</p></div><button class="push">View details</button><button>Retry 6 files</button></div>
+<h2>Storage</h2>
+<div class="grid">
+<div class="card drive"><div class="row"><svg><use href="#computer"/></svg><div><b>This Mac</b><p>Internal SSD</p></div><i class="dot"></i></div><div class="track"><i style="width:61%"></i></div><div class="row bottom"><strong>389 GB free</strong><span class="push">1 TB</span></div></div>
+<div class="card drive"><div class="row"><svg><use href="#ssd"/></svg><div><b>Photo SSD</b><p>External · exFAT</p></div><i class="dot"></i></div><div class="track"><i style="width:35%"></i></div><div class="row bottom"><strong>1.3 TB free</strong><span class="push">2 TB</span></div></div>
+<div class="card drive"><div class="row"><svg><use href="#server"/></svg><div><b>Home NAS</b><p>Network · SMB</p></div><i class="dot"></i></div><div class="track"><i style="width:16%"></i></div><div class="row bottom"><strong>3.35 TB free</strong><span class="push">4 TB</span></div></div>
+</div>
+<h2>Backup jobs<span class="row link push"><svg><use href="#plus"/></svg>Add job</span></h2>
+<div class="card table">
+<div><span>Source folder</span><span>Destinations</span><span>Last scan</span></div>
+<div><span class="row"><svg><use href="#folder"/></svg><span><b>Maeterna</b><p>6 files</p></span></span><span>Home NAS</span><span class="label amber"><svg><use href="#warning"/></svg>6 failed</span><span class="dots">•••</span></div>
+<div><span class="row"><svg><use href="#folder"/></svg><span><b>RAW Imports</b><p>5,482 files</p></span></span><span>Photo SSD, Home NAS</span><span class="label"><svg><use href="#ok"/></svg>Up to date</span><span class="dots">•••</span></div>
+<div><span class="row"><svg><use href="#folder"/></svg><span><b>JPEG Exports</b><p>1,248 files</p></span></span><span>Photo SSD, Home NAS</span><span class="label"><svg><use href="#ok"/></svg>Up to date</span><span class="dots">•••</span></div>
+<div><span class="row"><svg><use href="#folder"/></svg><span><b>Lightroom Backups</b><p>28 files</p></span></span><span>Photo SSD, Home NAS</span><span class="label"><svg><use href="#ok"/></svg>Up to date</span><span class="dots">•••</span></div>
+</div>
+<footer><svg><use href="#clock"/></svg>Last scan today at 22:15<span class="push">Continuous monitoring off</span></footer>
+</section></article></main>
+<main><article>
+<aside>
+<div class="lights"><i></i><i></i><i></i></div>
+<header><img src="PSync.png" alt="">PSync</header>
+<nav><svg><use href="#grid"/></svg>Overview</nav>
+<nav class="on"><svg><use href="#sync"/></svg>Backup Jobs</nav>
+<nav><svg><use href="#archive"/></svg>Archive</nav>
+<nav><svg><use href="#copy"/></svg>Duplicates<em>3</em></nav>
+<nav><svg><use href="#clock"/></svg>Activity</nav>
+<small>Storage</small>
+<nav><svg><use href="#mac"/></svg>This Mac<i class="dot"></i></nav>
+<nav><svg><use href="#drive"/></svg>Photo SSD<i class="dot"></i></nav>
+<nav><svg><use href="#nas"/></svg>Home NAS<i class="dot"></i></nav>
+<div class="bottom"><hr><nav><svg><use href="#settings"/></svg>Settings</nav></div>
+</aside>
+<section>
+<div class="row"><h1>New backup job</h1><button class="push">Cancel</button></div>
+<div class="steps"><b class="done"><svg><use href="#check"/></svg></b>Source<i></i><b class="current">2</b><span class="active">Destinations</span><i></i><b>3</b>Options<i></i><b>4</b>Review</div>
+<div class="row source"><svg><use href="#folder"/></svg><div><b>Camera JPEGs</b><p>This Mac &nbsp; / &nbsp; Pictures &nbsp; / &nbsp; Camera JPEGs</p></div><span class="push muted">642 files &nbsp; · &nbsp; 8.2 GB</span></div>
+<div class="card form">
+<h2>Where should these photos go?</h2>
+<p>Choose a folder on each drive. PSync keeps the subfolders inside Camera JPEGs intact.</p>
+<div class="row path selected"><span class="check"><svg><use href="#check"/></svg></span><svg><use href="#ssd"/></svg><div><b>Photo SSD</b><p>/Volumes/Photo SSD/Photography/Camera JPEGs</p></div><button class="push">Change folder…</button></div>
+<div class="row path selected"><span class="check"><svg><use href="#check"/></svg></span><svg><use href="#server"/></svg><div><b>Home NAS</b><p>/Volumes/personal_folder/Psync/JPEG Originals</p></div><button class="push">Change folder…</button></div>
+<div class="row link"><svg><use href="#plus"/></svg>Add another destination…</div>
+<div class="row hint muted"><svg><use href="#ok"/></svg>You’ll review the first scan before any files are copied.</div>
+</div>
+<div class="row formfoot"><button>Back</button><span class="push muted">2 destinations selected</span><button class="blue">Continue to options</button></div>
+</section></article></main>
+</html>

@@ -1,0 +1,251 @@
+namespace psync
+
+extern service Desktop {
+    fn poll(mut text: [u8]) -> u64 = "ps_poll"
+    fn pause(paused: i32) = "ps_pause"
+    fn open(path: [u8]) -> i32 = "ps_open"
+    fn notify(text: [u8]) = "ps_notify"
+    fn badge(count: i32) = "ps_badge"
+}
+
+@derive(std.Json)
+struct Record {
+    stamp: str, source: str, destination: str, status: str
+    files: u64, verified: u64, copied: u64, warnings: u64
+    duration: u64, sync: bool
+}
+
+@derive(std.Json)
+struct Logbook {
+    entries: Vec<Record> = []
+    verified: Map<str,str> = Map.new()
+}
+
+fn job_name(j: Job) -> str {
+    if j.name is .Some(name) { return name.clone() }
+    std.path.file_name(j.source.path) ?? "Folder"
+}
+
+fn location(path: str) -> str {
+    if path.starts_with("/Volumes/") {
+        let parts = path.split("/")
+        if parts.len() > 2 { return parts[2].clone() }
+    }
+    "This Mac"
+}
+
+fn verified_count(s: State) -> u64 {
+    let n: u64 = 0
+    for x in s.report.summaries {
+        for d in x.destinations { n += d.verified }
+    }
+    n
+}
+
+// The worker sends a percentage only when it has a known byte count.
+fn progress_fraction(label: str) -> Option<f32> {
+    for token in label.split(" ") {
+        if token.len() <= 1 || !token.ends_with("%") { continue }
+        let .Ok(value) = try std.num.parse_f64(token[0..token.len()-1]) else { continue }
+        if value >= 0.0 && value <= 100.0 { return .Some((value/100.0).to_f32()) }
+    }
+    .None
+}
+
+fn confirm_folder(mut v: ui.View<Msg>,s: State) {
+    if s.selected >= s.jobs.len() { return }
+    let style = panel(mut v,WHITE,LINE,22.0)
+    v.col("confirmation",ui.Box { style,gap:16.0 }) { mut v =>
+        lines(mut v,s.jobs[s.selected].source.path,620.0,SLATE)
+        if s.page == 8 {
+            caption(mut v,"label","Display name in PSync. The original folder name stays unchanged.")
+            let field = panel(mut v,WHITE,BLUE,8.0)
+            v.field("name","Display name",s.name,ui.FieldSpec { style:field },|move value| { Msg.Name(move value) })
+            action(mut v,"save","Save name","",true,.SaveName)
+        } else {
+            caption(mut v,"help","Remove this folder from PSync? The source and all backups will stay in place.")
+            action(mut v,"remove","Remove from PSync","minus.circle",false,.ConfirmRemove)
+        }
+    }
+}
+
+fn verification_key(j: Job,k: u64) -> str {
+    "${j.source.id}:${j.targets[k].id}"
+}
+
+fn last_verified(s: State,job: u64,target: u64) -> str {
+    if job >= s.jobs.len() || target >= s.jobs[job].targets.len() { return "" }
+    s.verified.lookup(verification_key(s.jobs[job],target)) ?? ""
+}
+
+fn destination_status(d: Destination,files: u64) -> str {
+    if !d.online { return "Offline" }
+    if d.failed > 0 { return "Failed" }
+    if !d.complete { return "Incomplete" }
+    if d.different > 0 { return "Different" }
+    if d.pending > 0 { return "Pending" }
+    if files == 0 { return "Empty" }
+    if d.verified != files { return "Incomplete" }
+    "Verified"
+}
+
+fn summary_status(s: State,i: u64) -> str {
+    if s.jobs[i].suspended ?? false { return "Paused" }
+    if !s.preview || i >= s.report.summaries.len() { return "Not checked" }
+    let x = s.report.summaries[i]
+    let good: u64 = 0
+    let status = "Incomplete"
+    for d in x.destinations {
+        let label = destination_status(d,x.files)
+        if label == "Verified" { good += 1 }
+        else if status != "Failed" { status = label.clone() }
+    }
+    if good > 0 {
+        if good == s.jobs[i].targets.len() && x.complete && x.warnings == 0 && x.pending == 0 { return "Verified" }
+        return "Partial"
+    }
+    status
+}
+
+fn writing(s: State,i: u64) -> bool {
+    let job = s.jobs[i]
+    if !job.approved || (job.suspended ?? false) { return false }
+    s.mode == 2 || s.mode == i+3 || (s.mode == 1 && !(job.manual ?? false))
+}
+
+fn outcome(s: State) -> str {
+    let verified: u64 = 0
+    let active: u64 = 0
+    let sync = false
+    for i in 0..s.jobs.len() {
+        if s.jobs[i].suspended ?? false { continue }
+        active += 1
+        if summary_status(s,i) == "Verified" { verified += 1 }
+        if writing(s,i) { sync = true }
+    }
+    if active == 0 { return "All folders paused" }
+    if verified == active && !s.report.incomplete && s.report.warnings == 0 && s.report.pending == 0 {
+        if active < s.jobs.len() { return "Active folders verified · Some paused" }
+        if sync { return "Backup complete · All copies verified" }
+        return "Scan complete · All copies verified"
+    }
+    if s.report.failed > 0 { return "Backup incomplete · Copy failed" }
+    if s.report.incomplete { return "Verification incomplete" }
+    if s.report.warnings > 0 { return "Differences need review" }
+    if s.report.pending > 0 { return "Scan complete · Copies pending" }
+    if s.report.files == 0 { return "No files to verify" }
+    "Some folders could not be verified"
+}
+
+fn completion_notice(s: State) -> str {
+    let message = s.completion.clone()
+    if !s.preview { return move message }
+    let offline: u64 = 0
+    let reconnected: u64 = 0
+    for i in 0..s.jobs.len() {
+        let j = s.jobs[i]
+        if j.suspended ?? false { continue }
+        let x = s.report.summaries[i]
+        for k in 0..std.num.min(x.destinations.len(),j.targets.len()) {
+            if !x.destinations[k].online { offline += 1; continue }
+            for previous in s.history {
+                if previous.source == j.source.path && previous.destination == j.targets[k].path {
+                    if previous.status == "Offline" { reconnected += 1 }
+                    break
+                }
+            }
+        }
+    }
+    if offline > 0 { message.push(" · Offline destinations: $offline") }
+    if reconnected > 0 { message.push(" · Reconnected: $reconnected") }
+    if s.report.copied > 0 { message.push(" · Copied: ${s.report.copied}") }
+    move message
+}
+
+fn make_records(mut s: State,stamp: str,interrupted: str) {
+    let rows: Vec<Record> = []
+    for i in 0..s.jobs.len() {
+        let j = s.jobs[i]
+        if j.suspended ?? false { continue }
+        for k in 0..j.targets.len() {
+            let state = interrupted.clone()
+            let files: u64 = 0
+            let count: u64 = 0
+            let copied: u64 = 0
+            let issues: u64 = 1
+            if interrupted.is_empty() && i < s.report.summaries.len() {
+                let x = s.report.summaries[i]
+                files = x.files
+                state = "Incomplete"
+                if k < x.destinations.len() {
+                    let d = x.destinations[k]
+                    state = destination_status(d,files)
+                    count = d.verified
+                    copied = d.copied
+                    issues = d.failed+d.different
+                    if !d.complete || !d.online { issues += 1 }
+                    if state == "Verified" { s.verified.insert(verification_key(j,k),stamp.clone()) }
+                }
+            }
+            rows.push(Record {
+                source:j.source.path.clone(),destination:j.targets[k].path.clone(),stamp:stamp.clone()
+                status:state,files,verified:count,copied,warnings:issues,duration:s.duration,sync:writing(s,i)
+            })
+        }
+    }
+    for r in s.history {
+        if rows.len() >= 2000 { break }
+        rows.push(r.clone())
+    }
+    s.history = move rows
+}
+
+fn finish(mut s: State,interrupted: str) needs { std.sys.Fs, std.sys.Clock, Desktop } {
+    s.busy = false
+    s.paused = false
+    s.duration = (std.sys.Clock.now()-s.started)/1000000000
+    let now = std.sys.Clock.wall()
+    let stamp = if (try std.time.local(now)) is .Ok(local) {
+        std.time.format_civil(local,"%Y-%m-%d %H:%M:%S")
+    } else { std.time.format_rfc3339(now) }
+    s.scanned = stamp.clone()
+    s.preview = interrupted.is_empty()
+    s.completion = if s.preview { outcome(s) } else { interrupted.clone() }
+    s.note = ""
+    if s.notifications { Desktop.notify(completion_notice(s)) }
+    make_records(mut s,stamp,interrupted)
+    if !s.history_ok {
+        s.note = "History could not be read. Existing records were preserved."
+    } else {
+        let log = Logbook { entries:s.history.clone(),verified:s.verified.clone() }
+        if (try std.sys.write_text("${s.dir}/history.json",std.json.encode(log))).is_err() {
+            s.note = "Could not save backup history."
+        }
+    }
+    let errors = if !s.preview || s.report.incomplete { std.num.max(s.report.warnings,1) } else { s.report.warnings }
+    Desktop.badge(std.num.min(errors,999).to_i32())
+    if s.compare_after && s.preview { s.page = 6 }
+    s.compare_after = false
+}
+
+fn tick(mut s: State) needs { Mac, Desktop, std.sys.Fs, std.sys.Clock } {
+    if !s.busy { return }
+    let b = Vec.filled<u8>(4096,0)
+    let n = Desktop.poll(mut b.items.slice_mut(0,4096))
+    if n > 0 && n <= b.len() { s.progress = std.text.from_utf8(b.slice(0,n)) ?? "Checking files…" }
+    let status = Mac.status()
+    if status == 1 { return }
+    if status != 0 {
+        finish(mut s,if s.stopping { "Cancelled" } else { "Operation failed" })
+        if s.mode != 0 { s.note = "Check destinations for partial files before retrying. Run a new scan to compare." }
+        return
+    }
+    let data = std.sys.Fs.read_text("${s.dir}/report-${std.os.current_pid()}.json") ?? ""
+    let .Ok(report) = try std.json.decode<Report>(data) else {
+        finish(mut s,"Report unavailable")
+        return
+    }
+    if report.summaries.len() != s.jobs.len() { finish(mut s,"Incomplete report"); return }
+    s.report = move report
+    finish(mut s,"")
+}

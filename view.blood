@@ -1,0 +1,351 @@
+namespace psync
+
+const PAGES: [str;10] = ["Overview","Add folder","Activity","Duplicates","Synced Folders","Settings","Compare folders","History","Rename folder","Remove folder"]
+const STEPS: [str;4] = ["Source","Destinations","Options","Review"]
+const INK: u32 = 0x172031
+const SLATE: u32 = 0x5d6e85
+const BLUE: u32 = 0x0966d2
+const GREEN: u32 = 0x107653
+const AMBER: u32 = 0x9e5006
+const WHITE: u32 = 0xffffff
+const LINE: u32 = 0xdce3ed
+
+fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex,1.0) }
+
+fn ink(mut v: ui.View<Msg>, pt: f32, face: u8, color: u32) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(pt,face),color: .Some(rgb(color)) })
+}
+
+fn text(mut v: ui.View<Msg>, key: str, value: str, pt: f32, face: u8, color: u32) {
+    let style = ink(mut v,pt,face,color)
+    v.text(key,value,style)
+}
+
+fn caption(mut v: ui.View<Msg>, key: str, label: str) {
+    text(mut v,key,label,13.0,ui.FACE_REGULAR,SLATE)
+}
+
+fn symbol(mut v: ui.View<Msg>, key: str, name: str, size: f32, color: u32) {
+    let style = ink(mut v,size,ui.FACE_MEDIUM,color)
+    v.icon_styled(key,name,ui.Size { w:size,h:size },ui.IconSpec { weight: 1 },style)
+}
+
+fn panel(mut v: ui.View<Msg>, bg: u32, border: u32, pad: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(rgb(bg)), radius: 14.0, clip_children: true
+        border: .Some(rgb(border)), border_w: 1.0, pad: ui.Insets.all(pad)
+    })
+}
+
+fn action(mut v: ui.View<Msg>, key: str, label: str, icon: str, primary: bool, msg: Msg) {
+    let color = if primary { WHITE } else { INK }
+    let style = v.style(ui.Style {
+        bg: .Some(rgb(if primary { 0x1675f0 } else { WHITE }))
+        hover_bg: .Some(rgb(if primary { 0x0764dc } else { 0xf0f5fc }))
+        pressed_bg: .Some(rgb(if primary { 0x005bb9 } else { 0xe2ecf9 }))
+        border: .Some(rgb(if primary { BLUE } else { 0xd3dbe6 }))
+        border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(13.0,8.0)
+    })
+    v.row(key,ui.Box { w:.Hug,h:.Fixed(34.0),style,gap:7.0,align:.Center }) { mut v =>
+        v.on_click(msg.clone())
+        if !icon.is_empty() { symbol(mut v,"symbol",icon,15.0,color) }
+        text(mut v,"title",label,13.0,ui.FACE_MEDIUM,color)
+    }
+}
+
+fn link(mut v: ui.View<Msg>, key: str, label: str, m: Msg) {
+    text(mut v,key,label,13.0,ui.FACE_MEDIUM,BLUE)
+    v.on_click(m.clone())
+}
+
+fn nav(mut v: ui.View<Msg>, s: State, i: u64, icon: str) {
+    let selected = s.page == i || ((s.page == 1 || s.page == 6 || s.page >= 8) && i == 4)
+    let style = v.style(ui.Style {
+        bg: .Some(rgb(if selected { 0xc8defb } else { 0xe6eef9 }))
+        hover_bg: .Some(rgb(0xd5e4f7)),radius: 9.0,pad: ui.Insets.xy(12.0,0.0)
+    })
+    v.row("nav$i",ui.Box { h:.Fixed(38.0),align:.Center,gap:11.0,style }) { mut v =>
+        v.on_click(.Page(i))
+        symbol(mut v,"icon",icon,18.0,if selected { BLUE } else { 0x47729f })
+        text(mut v,"name",PAGES[i],14.0,ui.FACE_MEDIUM,if selected { BLUE } else { 0x31455e })
+        if i == 3 && !s.report.duplicates.is_empty() {
+            v.space()
+            caption(mut v,"n","${s.report.duplicates.len()}")
+        }
+    }
+}
+
+fn volume_name(d: Volume) -> str {
+    if d.kind == 0 { return "This Mac" }
+    std.path.file_name(d.path) ?? "Volume"
+}
+
+fn device(d: Volume) -> str {
+    if d.kind == 0 { return "laptopcomputer" }
+    if d.kind == 2 { return "server.rack" }
+    "externaldrive.fill"
+}
+
+fn dot(mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { bg:.Some(rgb(0x19b782)),radius:4.0 })
+    v.rect("dot",ui.Box { w:.Fixed(8.0),h:.Fixed(8.0),style })
+}
+
+fn sidebar(mut v: ui.View<Msg>,s: State) {
+    let style = v.style(ui.Style {
+        bg:.Some(rgb(0xe6eef9)),pad:ui.Insets { top:44.0,left:15.0,right:15.0,bottom:18.0 }
+    })
+    v.col("side",ui.Box { w:.Fixed(226.0),h:.Fill,style,gap:3.0 }) { mut v =>
+        v.row("brand",ui.Box { align:.Center,gap:6.0,h:.Fixed(67.0) }) { mut v =>
+            v.icon("logo",s.bundle,ui.Size { w:51.0,h:51.0 },ui.IconSpec { kind:.File,tint:.Native })
+            text(mut v,"title","PSync",23.0,ui.FACE_BOLD,INK)
+        }
+        nav(mut v,s,0,"square.grid.2x2")
+        nav(mut v,s,4,"arrow.left.arrow.right")
+        nav(mut v,s,3,"square.on.square")
+        nav(mut v,s,2,"clock")
+        nav(mut v,s,7,"clock.arrow.circlepath")
+        v.scroll("storage",ui.Box { h:.Fill }) { mut v =>
+            v.col("devices",ui.Box { pad:ui.Insets.xy(12.0,22.0),gap:17.0 }) { mut v =>
+                if !s.report.volumes.is_empty() { text(mut v,"head","Storage",12.0,ui.FACE_SEMIBOLD,SLATE) }
+                for i in 0..s.report.volumes.len() {
+                    let d = s.report.volumes[i]
+                    v.row("disk$i",ui.Box { align:.Center,gap:10.0 }) { mut v =>
+                        symbol(mut v,"device",device(d),18.0,0x47729f)
+                        let name = ink(mut v,14.0,ui.FACE_MEDIUM,0x31455e)
+                        v.text_box("name",volume_name(d),.Fill,.Hug,name)
+                        dot(mut v)
+                    }
+                }
+            }
+        }
+        ui.kit.divider_h(mut v,"separator",.Light)
+        nav(mut v,s,5,"slider.horizontal.3")
+    }
+}
+
+fn capacity(bytes: u64) -> str {
+    let gb = bytes / 1000000000
+    if gb >= 1000 { return "${gb/1000}.${(gb%1000)/100}${(gb%100)/10} TB" }
+    if gb == 0 { return "${bytes/1000000} MB" }
+    "$gb GB"
+}
+
+fn storage(mut v: ui.View<Msg>,s: State) {
+    let drives = s.report.volumes
+    if drives.is_empty() { return }
+    text(mut v,"storage","Storage",17.0,ui.FACE_SEMIBOLD,INK)
+    let style = panel(mut v,WHITE,LINE,16.0)
+    for row in 0..((drives.len()+2)/3) {
+        v.row("volumes$row",ui.Box { gap:14.0 }) { mut v =>
+            for i in (row*3)..std.num.min(drives.len(),row*3+3) {
+                let d = drives[i]
+                let kind = match d.kind {
+                    0 => "Internal storage"
+                    2 => "Network  ·  SMB"
+                    3 => "External  ·  exFAT"
+                    _ => "External storage"
+                }
+                v.col("drive$i",ui.Box { style,gap:12.0 }) { mut v =>
+                    v.row("device",ui.Box { align:.Center,gap:12.0 }) { mut v =>
+                        symbol(mut v,"icon",device(d),35.0,if d.kind == 0 { BLUE } else { SLATE })
+                        v.col("info",ui.Box { gap:3.0 }) { mut v =>
+                            let label = ink(mut v,15.0,ui.FACE_SEMIBOLD,INK)
+                            v.text_box("name",volume_name(d),.Fill,.Hug,label)
+                            caption(mut v,"kind",kind)
+                        }
+                        dot(mut v)
+                    }
+                    let used = 1.0 - d.free.to_f32()/d.total.to_f32()
+                    let cols: [ui.GridTrack;2] = [.Fr(std.num.max(0.001,used)),.Fr(std.num.max(0.001,1.0-used))]
+                    v.grid("bar",ui.Box { h:.Fixed(6.0) },cols) { mut v =>
+                        v.rect("used",ui.Box { h:.Fixed(6.0),style:v.style(ui.Style { bg:.Some(rgb(0x378cf6)),radius:3.0 }) })
+                        v.rect("free",ui.Box { h:.Fixed(6.0),style:v.style(ui.Style { bg:.Some(rgb(0xe9eef5)),radius:3.0 }) })
+                    }
+                    v.row("capacity",ui.Box { align:.Center }) { mut v =>
+                        text(mut v,"free","${capacity(d.free)} free",12.0,ui.FACE_MEDIUM,INK)
+                        v.space()
+                        caption(mut v,"total",capacity(d.total))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn approved(s: State) -> bool {
+    for j in s.jobs { if j.approved && !(j.suspended ?? false) { return true } }
+    false
+}
+
+fn banner(mut v: ui.View<Msg>,s: State) {
+    let r = s.report
+    let warn = r.warnings > 0 || r.incomplete || (!s.preview && !s.completion.is_empty())
+    let good = s.preview && !warn && s.completion.ends_with("All copies verified")
+    let color = if warn { AMBER } else if good { GREEN } else { BLUE }
+    let bg = if warn { 0xfff6e8 } else if good { 0xeaf9f3 } else { 0xeef6ff }
+    let border = if warn { 0xf0ce98 } else if good { 0xb5e7d6 } else { 0xc8defb }
+    let icon = if warn { "exclamationmark.triangle" } else if good { "checkmark.circle" } else { "arrow.triangle.2.circlepath" }
+    let title = if s.paused { "Paused" }
+        else if s.busy { s.note.clone() }
+        else if s.jobs.is_empty() { "Choose your first photo folder" }
+        else if !s.completion.is_empty() { s.completion.clone() }
+        else { "Ready to scan" }
+    let verified = verified_count(s)
+    let detail = if s.busy && !s.progress.is_empty() { s.progress.clone() }
+        else if s.busy { "Checking file contents with SHA-256…" }
+        else if s.jobs.is_empty() { "Choose a source and destinations, then preview the changes." }
+        else if !s.preview { "Scan to check your backup locations." }
+        else { "${r.files} source files    ·    ${r.copied} copied    ·    $verified verified    ·    ${r.pending} pending" }
+    let style = panel(mut v,bg,border,18.0)
+    v.row("status",ui.Box { style,gap:14.0,align:.Center }) { mut v =>
+        symbol(mut v,"icon",icon,30.0,color)
+        v.col("summary",ui.Box { gap:5.0 }) { mut v =>
+            text(mut v,"title",title,16.0,ui.FACE_SEMIBOLD,color)
+            lines(mut v,detail,if s.busy { 615.0 } else { 415.0 },SLATE)
+            if s.busy && progress_fraction(s.progress) is .Some(fraction) {
+                let cols: [ui.GridTrack;2] = [.Fr(std.num.max(0.001,fraction)),.Fr(std.num.max(0.001,1.0-fraction))]
+                v.grid("progress",ui.Box { h:.Fixed(6.0) },cols) { mut v =>
+                    v.rect("done",ui.Box { h:.Fixed(6.0),style:v.style(ui.Style { bg:.Some(rgb(BLUE)),radius:3.0 }) })
+                    v.rect("rest",ui.Box { h:.Fixed(6.0),style:v.style(ui.Style { bg:.Some(rgb(0xd8e7fc)),radius:3.0 }) })
+                }
+            }
+            if s.preview {
+                let time = if s.duration == 0 { "<1s" } else { "${s.duration}s" }
+                caption(mut v,"time","${s.scanned}    ·    $time    ·    ${r.warnings} warnings")
+            }
+        }
+        if s.preview { action(mut v,"details","View details","",false,.Page(2)) }
+        if retry_mode(s).is_some() { action(mut v,"retry","Retry sync","arrow.clockwise",false,.Retry) }
+    }
+}
+
+fn names(j: Job) -> str {
+    let parts: Vec<str> = []
+    for d in j.targets {
+        if d.path.starts_with("/Volumes/") {
+            let path = d.path.split("/")
+            if path.len() > 2 { parts.push(path[2].clone()); continue }
+        }
+        parts.push(std.path.file_name(d.path) ?? "This Mac")
+    }
+    std.text.join(parts,", ")
+}
+
+fn job_list(mut v: ui.View<Msg>,s: State) {
+    if s.jobs.is_empty() { return }
+    let table = panel(mut v,WHITE,LINE,0.0)
+    let label = ink(mut v,12.0,ui.FACE_MEDIUM,SLATE)
+    v.col("table",ui.Box { style:table }) { mut v =>
+        let head = v.style(ui.Style { bg:.Some(rgb(0xf2f5fa)),pad:ui.Insets.xy(17.0,10.0) })
+        v.row("head",ui.Box { style:head,align:.Center,gap:12.0 }) { mut v =>
+            v.text_box("source","Source folder",.Fill,.Hug,label)
+            v.text_box("dest","Destinations",.Fill,.Hug,label)
+            v.text_box("state","Last scan",.Fixed(136.0),.Hug,label)
+            v.rect("pad",ui.Box { w:.Fixed(100.0) })
+        }
+        for i in 0..s.jobs.len() {
+            let j = s.jobs[i]
+            let files = if i < s.report.summaries.len() { s.report.summaries[i].files } else { 0 }
+            let complete = i < s.report.summaries.len() && s.report.summaries[i].complete
+            let title = job_name(j)
+            let status = summary_status(s,i)
+            let color = match status {
+                "Verified" => GREEN
+                "Not checked" | "Paused" | "Empty" | "Offline" => SLATE
+                "Pending" => BLUE
+                "Failed" => 0xb52623
+                _ => AMBER
+            }
+            ui.kit.divider_h(mut v,"line$i",.Light)
+            v.row("job$i",ui.Box { pad:ui.Insets.xy(17.0,11.0),align:.Center,gap:12.0 }) { mut v =>
+                v.row("src",ui.Box { align:.Center,gap:10.0 }) { mut v =>
+                    v.on_click(.Page(4))
+                    symbol(mut v,"folder","folder.fill",28.0,0x329cf4)
+                    v.col("data",ui.Box { gap:3.0 }) { mut v =>
+                        v.text_box("name",title,.Fill,.Hug,ink(mut v,14.0,ui.FACE_SEMIBOLD,INK))
+                        caption(mut v,"count",if !j.approved { "Preview only" } else if !complete { "—" } else if files == 1 { "1 file" } else { "${files} files" })
+                    }
+                }
+                v.text_box("dest",names(j),.Fill,.Hug,ink(mut v,13.0,ui.FACE_REGULAR,SLATE))
+                v.row("state",ui.Box { w:.Fixed(136.0),align:.Center,gap:6.0 }) { mut v =>
+                    v.on_click(.Compare(i))
+                    symbol(mut v,"mark",if color == GREEN { "checkmark.circle" } else if color == AMBER { "exclamationmark.triangle" } else { "clock" },16.0,color)
+                    text(mut v,"status",status,13.0,ui.FACE_MEDIUM,color)
+                }
+                v.row("action",ui.Box { w:.Fixed(100.0),align:.Center }) { mut v =>
+                    v.space()
+                    if !j.approved && complete { link(mut v,"enable","Approve & run",.Approve(i)) }
+                    else { link(mut v,"more","Manage",.Page(4)) }
+                }
+            }
+        }
+    }
+}
+
+fn overview(mut v: ui.View<Msg>,s: State) {
+    banner(mut v,s)
+    storage(mut v,s)
+    if !s.busy {
+        v.row("jobs",ui.Box { align:.Center }) { mut v =>
+            text(mut v,"title","Synced Folders",17.0,ui.FACE_SEMIBOLD,INK)
+            v.space()
+            link(mut v,"add","+  Add folder",.Page(1))
+        }
+    }
+    job_list(mut v,s)
+}
+
+fn draw(_id: u64,s: State,mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg:.Some(rgb(0xf9fafc)) })
+    let cmd = ui.Mods { cmd:true }
+    v.key(.Char('n'),cmd,.Page(1))
+    v.key(.Char('r'),cmd,.Preview)
+    v.key(.Char(','),cmd,.Page(5))
+    v.row("window",ui.Box { style:root,h:.Fill }) { mut v =>
+        sidebar(mut v,s)
+        v.col("page",ui.Box { h:.Fill,pad:ui.Insets { top:30.0,left:34.0,right:34.0,bottom:18.0 },gap:20.0 }) { mut v =>
+            v.row("toolbar",ui.Box { align:.Center,gap:10.0 }) { mut v =>
+                text(mut v,"title",if s.page == 1 && s.editing.is_some() { "Edit folder" } else { PAGES[s.page] },28.0,ui.FACE_BOLD,INK)
+                v.space()
+                if s.busy {
+                    if !s.stopping {
+                        action(mut v,"pause",if s.paused { "Resume" } else { "Pause" },if s.paused { "play.fill" } else { "pause.fill" },false,.Pause)
+                        action(mut v,"stop","Cancel","stop.fill",false,.Stop)
+                    }
+                }
+                else if s.page == 1 || s.page >= 8 { action(mut v,"cancel","Cancel","",false,.Clear) }
+                else if s.page == 4 { action(mut v,"new","Add folder","plus",true,.Page(1)) }
+                else if s.page == 6 { action(mut v,"return","Synced Folders","chevron.left",false,.Page(4)) }
+                else if !s.jobs.is_empty() && s.page < 4 {
+                    action(mut v,"scan","Scan for changes","arrow.clockwise",false,.Preview)
+                    if approved(s) { action(mut v,"sync","Sync now","arrow.left.arrow.right",true,.Sync) }
+                }
+            }
+            if !s.busy && !s.note.is_empty() { text(mut v,"note",s.note,13.0,ui.FACE_MEDIUM,AMBER) }
+            v.scroll("body${s.page}-${s.step}-${s.offset}-${s.target}-${s.filter}",ui.Box { h:.Fill }) { mut v =>
+                v.col("content",ui.Box { gap:16.0 }) { mut v =>
+                    match s.page {
+                        0 => overview(mut v,s)
+                        1 => wizard(mut v,s)
+                        4 => manage(mut v,s)
+                        5 => settings(mut v,s)
+                        6 => comparison(mut v,s)
+                        7 => history_view(mut v,s)
+                        8 | 9 => confirm_folder(mut v,s)
+                        _ => activity(mut v,s)
+                    }
+                }
+            }
+            if s.page == 1 { wizard_footer(mut v,s) }
+            else {
+                v.row("footer",ui.Box { gap:7.0,align:.Center }) { mut v =>
+                    symbol(mut v,"clock","clock",14.0,SLATE)
+                    caption(mut v,"scan",if s.preview { "Last scan at ${s.scanned}" } else if s.busy { "Scan in progress" } else { "No current scan" })
+                    v.space()
+                    caption(mut v,"monitor","Continuous monitoring off")
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,311 @@
+namespace psync
+
+const FOLDER_UI_RED: u32 = 0xb42318
+
+// Blue launch-copy switch used on folder cards and settings.
+fn blue_switch(mut v: ui.View<Msg>,key: str,label: str,on: bool,msg: Msg) {
+    let track = v.style(ui.Style {
+        bg:.Some(rgb(if on { 0x1675f0 } else { 0xb7c2d1 }))
+        hover_bg:.Some(rgb(if on { 0x0d68e0 } else { 0xa9b6c7 }))
+        pressed_bg:.Some(rgb(if on { 0x075bc6 } else { 0x99a8bc }))
+        radius:13.0
+    })
+    v.row(key,ui.Box { w:.Hug,h:.Fixed(30.0),align:.Center,gap:10.0 }) { mut v =>
+        v.on_click(msg.clone())
+        text(mut v,"label",label,14.0,ui.FACE_MEDIUM,INK)
+        v.row("track",ui.Box {
+            w:.Fixed(46.0),h:.Fixed(26.0),style:track,pad:ui.Insets.xy(3.0,3.0)
+            align:.Center,justify:if on { .End } else { .Start }
+        }) { mut v =>
+            v.rect("thumb",ui.Box {
+                w:.Fixed(20.0),h:.Fixed(20.0)
+                style:v.style(ui.Style {
+                    bg:.Some(rgb(WHITE)),radius:10.0,shadow_blur:2.0,shadow_dy:1.0,shadow_alpha:0.26
+                })
+            })
+        }
+    }
+}
+
+fn folder_ui_size(bytes: u64) -> str {
+    if bytes >= 1000000000 { return capacity(bytes) }
+    if bytes >= 1000000 { return "${bytes/1000000} MB" }
+    let kb = (bytes+999)/1000
+    if kb == 0 { return "0 KB" }
+    "$kb KB"
+}
+
+fn folder_ui_badge(mut v: ui.View<Msg>, status: str) {
+    let key = std.text.ascii_lower_str(status)
+    let green = key.contains("verified")
+    let blue = !green && key.contains("pending")
+    let slate = !green && !blue && (key.contains("paused") || key.contains("not checked") || key.contains("empty"))
+    let color = if green { GREEN } else if blue { BLUE } else if slate { SLATE } else { AMBER }
+    let bg = if green { 0xeaf9f3 } else if blue { 0xeef6ff } else if slate { 0xf0f3f7 } else { 0xfff6e8 }
+    let edge = if green { 0xb5e7d6 } else if blue { 0xc8defb } else if slate { 0xdce3ed } else { 0xf0ce98 }
+    let icon = if green { "checkmark.circle.fill" } else if blue { "arrow.down.circle" } else if slate {
+        if key.contains("paused") { "pause.circle" } else if key.contains("empty") { "folder" } else { "clock" }
+    } else { "exclamationmark.triangle" }
+    let style = v.style(ui.Style {
+        bg:.Some(rgb(bg)),border:.Some(rgb(edge)),border_w:1.0,radius:13.0,pad:ui.Insets.xy(10.0,5.0)
+    })
+    v.row("badge",ui.Box { w:.Hug,align:.Center,gap:6.0,style }) { mut v =>
+        symbol(mut v,"mark",icon,15.0,color)
+        text(mut v,"label",status,12.0,ui.FACE_SEMIBOLD,color)
+    }
+}
+
+fn folder_ui_menu_item(mut v: ui.View<Msg>, key: str, label: str, msg: Msg, danger: bool) {
+    let color = if danger { FOLDER_UI_RED } else { INK }
+    let style = v.style(ui.Style {
+        bg:.Some(rgb(WHITE))
+        hover_bg:.Some(rgb(if danger { 0xfdece9 } else { 0xe9f1fc }))
+        pressed_bg:.Some(rgb(if danger { 0xf9dad4 } else { 0xdbe8fa }))
+        border:.Some(rgb(if danger { 0xf0c9c2 } else { 0xd3dbe6 }))
+        border_w:1.0,radius:8.0,pad:ui.Insets.xy(11.0,6.0)
+    })
+    v.row(key,ui.Box { w:.Hug,style,align:.Center }) { mut v =>
+        v.on_click(msg.clone())
+        text(mut v,"label",label,13.0,ui.FACE_MEDIUM,color)
+    }
+}
+
+fn folder_ui_menu(mut v: ui.View<Msg>, s: State, i: u64) {
+    let paused = s.jobs[i].suspended ?? false
+    let style = v.style(ui.Style {
+        bg:.Some(rgb(0xf5f8fc)),border:.Some(rgb(LINE)),border_w:1.0,radius:11.0,pad:ui.Insets.xy(10.0,8.0)
+    })
+    v.row("manage",ui.Box { style,align:.Center,gap:8.0 }) { mut v =>
+        caption(mut v,"label","Manage")
+        folder_ui_menu_item(mut v,"rename","Rename",.Rename(i),false)
+        folder_ui_menu_item(mut v,"edit","Edit folders…",.Edit(i),false)
+        folder_ui_menu_item(mut v,"pause",if paused { "Resume syncing" } else { "Pause syncing" },.Suspend(i),false)
+        v.space()
+        folder_ui_menu_item(mut v,"remove","Remove…",.Remove(i),true)
+    }
+}
+
+fn folder_ui_source(mut v: ui.View<Msg>, j: Job, i: u64) {
+    let style = v.style(ui.Style {
+        bg:.Some(rgb(0xf4f9ff)),radius:11.0,border:.Some(rgb(0xaccff8)),border_w:1.0
+        pad:ui.Insets.xy(13.0,10.0)
+    })
+    v.row("source",ui.Box { style,gap:12.0,align:.Center }) { mut v =>
+        symbol(mut v,"icon","folder.fill",28.0,0x329cf4)
+        v.col("info",ui.Box { w:.Fill,gap:3.0 }) { mut v =>
+            v.row("label",ui.Box { align:.Center,gap:6.0 }) { mut v =>
+                caption(mut v,"kind","Source")
+                caption(mut v,"sep","·")
+                text(mut v,"vol",location(j.source.path),14.0,ui.FACE_SEMIBOLD,INK)
+            }
+            lines(mut v,j.source.path,420.0,SLATE)
+        }
+        action(mut v,"open","Open in Finder","folder",false,.Open(i,0))
+    }
+}
+
+fn folder_ui_detail(copied: u64, extras: u64) -> str {
+    let parts: Vec<str> = []
+    if copied > 0 { parts.push("${copied} copied") }
+    if extras > 0 { parts.push("${extras} destination only") }
+    std.text.join(parts,"  ·  ")
+}
+
+struct FolderUiStatus {
+    drive: str
+    drive_color: u32
+    mark: str
+    label: str
+    color: u32
+    detail: str
+}
+
+fn folder_ui_target_status(s: State, i: u64, k: u64) -> FolderUiStatus {
+    let current = s.preview && i < s.report.summaries.len() && k < s.report.summaries[i].destinations.len()
+    if !current {
+        return FolderUiStatus {
+            drive:"externaldrive.fill",drive_color:BLUE,mark:"clock",label:"Not checked",color:SLATE,detail:""
+        }
+    }
+    let x = s.report.summaries[i]
+    let d = x.destinations[k]
+    let detail = folder_ui_detail(d.copied,d.extras)
+    if !d.online {
+        return FolderUiStatus {
+            drive:"externaldrive.badge.xmark",drive_color:AMBER,mark:"exclamationmark.triangle"
+            label:"Offline",color:AMBER,detail
+        }
+    }
+    if d.failed > 0 {
+        return FolderUiStatus {
+            drive:"externaldrive.fill",drive_color:BLUE,mark:"xmark.circle"
+            label:"${d.failed} failed",color:AMBER,detail
+        }
+    }
+    if !d.complete {
+        return FolderUiStatus {
+            drive:"externaldrive.fill",drive_color:BLUE,mark:"exclamationmark.triangle"
+            label:"Scan incomplete",color:AMBER,detail
+        }
+    }
+    if d.different > 0 {
+        return FolderUiStatus {
+            drive:"externaldrive.fill",drive_color:BLUE,mark:"exclamationmark.triangle"
+            label:"${d.different} different",color:AMBER,detail
+        }
+    }
+    if d.pending > 0 {
+        return FolderUiStatus {
+            drive:"externaldrive.fill",drive_color:BLUE,mark:"arrow.down.circle"
+            label:"${d.pending} missing",color:BLUE,detail
+        }
+    }
+    if x.files == 0 {
+        return FolderUiStatus {
+            drive:"externaldrive.fill",drive_color:BLUE,mark:"folder",label:"No files",color:SLATE,detail
+        }
+    }
+    if d.verified != x.files {
+        return FolderUiStatus {
+            drive:"externaldrive.fill",drive_color:BLUE,mark:"exclamationmark.triangle"
+            label:"Not fully verified",color:AMBER,detail
+        }
+    }
+    if x.complete && x.warnings == 0 && x.pending == 0 {
+        return FolderUiStatus {
+            drive:"externaldrive.fill",drive_color:BLUE,mark:"checkmark.circle.fill"
+            label:"Verified",color:GREEN,detail
+        }
+    }
+    FolderUiStatus {
+        drive:"externaldrive.fill",drive_color:BLUE,mark:"checkmark.circle"
+        label:"Verified",color:BLUE,detail
+    }
+}
+
+fn folder_ui_target(mut v: ui.View<Msg>, s: State, i: u64, k: u64) {
+    let j = s.jobs[i]
+    let root = j.targets[k]
+    let st = folder_ui_target_status(s,i,k)
+    let last = last_verified(s,i,k)
+    let style = v.style(ui.Style {
+        bg:.Some(rgb(0xf8fafd)),radius:11.0,border:.Some(rgb(0xe1e7f0)),border_w:1.0
+        pad:ui.Insets.xy(13.0,10.0)
+    })
+    v.row("dest$k",ui.Box { style,gap:12.0,align:.Center }) { mut v =>
+        symbol(mut v,"icon",st.drive,28.0,st.drive_color)
+        v.col("info",ui.Box { w:.Fill,gap:3.0 }) { mut v =>
+            v.row("label",ui.Box { align:.Center,gap:6.0 }) { mut v =>
+                caption(mut v,"kind","Destination ${k+1}")
+                caption(mut v,"sep","·")
+                text(mut v,"vol",location(root.path),14.0,ui.FACE_SEMIBOLD,INK)
+            }
+            lines(mut v,root.path,420.0,SLATE)
+            v.row("status",ui.Box { align:.Center,gap:6.0 }) { mut v =>
+                symbol(mut v,"mark",st.mark,15.0,st.color)
+                text(mut v,"state",st.label,13.0,ui.FACE_MEDIUM,st.color)
+                if !st.detail.is_empty() { caption(mut v,"detail","·  ${st.detail}") }
+            }
+            v.row("verified",ui.Box { align:.Center,gap:5.0 }) { mut v =>
+                if last.is_empty() {
+                    symbol(mut v,"mark","minus.circle",13.0,SLATE)
+                    caption(mut v,"text","Never verified")
+                } else {
+                    symbol(mut v,"mark","checkmark.seal",13.0,GREEN)
+                    caption(mut v,"text","Last verified $last")
+                }
+            }
+        }
+        action(mut v,"open","Open in Finder","folder",false,.Open(i,k+1))
+    }
+}
+
+fn folder_ui_subtitle(s: State, i: u64) -> str {
+    let j = s.jobs[i]
+    if j.suspended ?? false { return "Paused  ·  Skipped by scans and syncs" }
+    if s.preview && i < s.report.summaries.len() {
+        let x = s.report.summaries[i]
+        let word = if x.files == 1 { "file" } else { "files" }
+        let size = if x.bytes > 0 { "  ·  ${folder_ui_size(x.bytes)}" } else { "" }
+        let base = "${x.files} $word$size"
+        if x.files == 0 {
+            if j.approved { return "Source folder is empty" }
+            return "Preview only  ·  Source folder is empty"
+        }
+        if !j.approved { return "Preview only  ·  $base" }
+        return base
+    }
+    if s.busy { return "Checking files…" }
+    if j.approved { return "Approved  ·  Not scanned yet" }
+    "Preview only  ·  Scan to verify"
+}
+
+priv fn folder_ui_launch_hint(approved: bool, on: bool, paused: bool) -> str {
+    if paused {
+        if on { return "Paused. Sync on launch resumes when you unpause." }
+        return "Paused. Manual sync only after you resume."
+    }
+    if !on { return "Manual only. Use Sync Now to copy missing files." }
+    if !approved { return "After approval, copies missing files when PSync opens." }
+    "Copies missing files automatically when PSync opens."
+}
+
+fn folder_ui_approve_hint(s: State) -> str {
+    if s.busy { return "Scan in progress…" }
+    if !s.preview { return "Scan to review before approving." }
+    "Finish a complete scan to approve."
+}
+
+fn folder_ui_manage(mut v: ui.View<Msg>, s: State) {
+    if s.jobs.is_empty() {
+        let style = panel(mut v,WHITE,LINE,26.0)
+        v.col("empty",ui.Box { style,gap:9.0 }) { mut v =>
+            symbol(mut v,"icon","folder.badge.plus",36.0,BLUE)
+            text(mut v,"title","No synced folders yet",18.0,ui.FACE_SEMIBOLD,INK)
+            caption(mut v,"hint","Choose a source folder and where its files should go. PSync compares every file before copying anything.")
+            action(mut v,"add","Add folder","plus",true,.Page(1))
+        }
+        return
+    }
+    caption(mut v,"help","Each folder keeps its own destinations and launch setting. Use ••• for rename, edit, pause or remove.")
+    let style = panel(mut v,WHITE,LINE,18.0)
+    for i in 0..s.jobs.len() {
+        let j = s.jobs[i]
+        let paused = j.suspended ?? false
+        let status = summary_status(s,i)
+        let current = s.preview && i < s.report.summaries.len()
+        v.col("job$i",ui.Box { style,gap:12.0 }) { mut v =>
+            v.row("head",ui.Box { align:.Center,gap:11.0 }) { mut v =>
+                symbol(mut v,"icon","folder.fill",28.0,if paused { SLATE } else { 0x329cf4 })
+                v.col("titles",ui.Box { w:.Fill,gap:2.0 }) { mut v =>
+                    text(mut v,"title",job_name(j),17.0,ui.FACE_SEMIBOLD,INK)
+                    caption(mut v,"sub",folder_ui_subtitle(s,i))
+                }
+                folder_ui_badge(mut v,status)
+            }
+            folder_ui_source(mut v,j,i)
+            for k in 0..j.targets.len() { folder_ui_target(mut v,s,i,k) }
+            v.col("launch",ui.Box { gap:2.0 }) { mut v =>
+                blue_switch(mut v,"launch","Sync on launch",!(j.manual ?? false),.Toggle(i))
+                caption(mut v,"hint",folder_ui_launch_hint(j.approved,!(j.manual ?? false),paused))
+            }
+            ui.kit.divider_h(mut v,"sep",.Light)
+            v.row("actions",ui.Box { align:.Center,gap:8.0 }) { mut v =>
+                action(mut v,"openall",if j.targets.len() == 1 { "Open Both" } else { "Open All" },"folder",false,.OpenAll(i))
+                action(mut v,"compare","Compare","arrow.left.arrow.right",false,.Compare(i))
+                action(mut v,"more","•••","",false,.More(i))
+                v.space()
+                if paused {
+                    text(mut v,"paused","Paused",13.0,ui.FACE_MEDIUM,SLATE)
+                } else if j.approved {
+                    action(mut v,"run","Sync Now","arrow.left.arrow.right",true,.Run(i))
+                } else if current && s.report.summaries[i].complete {
+                    action(mut v,"approve","Approve & run","checkmark",true,.Approve(i))
+                } else {
+                    caption(mut v,"approvehint",folder_ui_approve_hint(s))
+                }
+            }
+            if s.more == .Some(i) { folder_ui_menu(mut v,s,i) }
+        }
+    }
+}

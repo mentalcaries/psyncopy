@@ -1,0 +1,138 @@
+namespace psync
+
+// Keep paths inspectable at the minimum window width, including unbroken names.
+fn lines(mut v: ui.View<Msg>,value: str,limit: f32,color: u32) {
+    let font = ui.Font.sized(13.0,ui.FACE_REGULAR)
+    let style = ink(mut v,13.0,ui.FACE_REGULAR,color)
+    let start: u64 = 0
+    while start < value.len() {
+        let end = value.floor_char_boundary(std.num.min(value.len(),start+140))
+        while end > start && v.measure_text(value[start..end],font) > limit {
+            end = value.floor_char_boundary(end-1)
+        }
+        if end == start { break }
+        v.text("line$start",value[start..end],style)
+        start = end
+    }
+}
+
+fn folder_row(mut v: ui.View<Msg>,root: Root,index: u64,editable: bool) {
+    let style = panel(mut v,0xf4f9ff,0xaccff8,15.0)
+    v.row("path$index",ui.Box { style,gap:12.0,align:.Center }) { mut v =>
+        let icon = if index == 0 { "folder.fill" } else { "externaldrive" }
+        symbol(mut v,"icon",icon,30.0,BLUE)
+        v.col("path",ui.Box { gap:5.0 }) { mut v =>
+            text(mut v,"kind",if index == 0 { "Source folder" } else { "Destination $index" },14.0,ui.FACE_SEMIBOLD,INK)
+            lines(mut v,root.path,if editable { 365.0 } else { 545.0 },SLATE)
+        }
+        if editable {
+            action(mut v,"change","Change folder…","",false,.Pick(index))
+            if index > 0 { link(mut v,"drop","Remove",.Drop(index)) }
+        }
+    }
+}
+
+fn wizard(mut v: ui.View<Msg>,s: State) {
+    v.row("steps",ui.Box { align:.Center,gap:10.0,pad:ui.Insets.xy(0.0,10.0) }) { mut v =>
+        for i in 0..4u64 {
+            let color = if i <= s.step { BLUE } else { SLATE }
+            if i > 0 { v.rect("line$i",ui.Box { h:.Fixed(1.0),style:v.style(ui.Style { bg:.Some(rgb(LINE)) }) }) }
+            let icon = if i < s.step { "checkmark.circle.fill" } else { "${i+1}.circle.fill" }
+            symbol(mut v,"num$i",icon,23.0,color)
+            text(mut v,"step$i",STEPS[i],13.0,ui.FACE_MEDIUM,color)
+        }
+    }
+    if !s.draft.is_empty() && s.step != 3 { folder_row(mut v,s.draft[0],0,true) }
+    let style = panel(mut v,WHITE,LINE,24.0)
+    v.col("form",ui.Box { style,gap:15.0 }) { mut v =>
+        let title = match s.step {
+            0 => "Which folder should PSync back up?"
+            1 => "Where should these photos go?"
+            2 => "When should PSync copy new files?"
+            _ => "Review your folders"
+        }
+        text(mut v,"heading",title,20.0,ui.FACE_SEMIBOLD,INK)
+        if s.step == 0 {
+            caption(mut v,"source","Choose a folder of originals, exports or completed catalog backups. Subfolders are included.")
+            if s.draft.is_empty() { action(mut v,"choose","Choose source folder…","folder",true,.Pick(0)) }
+        } else if s.step == 1 {
+            caption(mut v,"dest","Choose an existing folder on each drive. PSync keeps the source subfolders intact.")
+            for i in 1..s.draft.len() { folder_row(mut v,s.draft[i],i,true) }
+            action(mut v,"add",if s.draft.len()==1 { "Add destination…" } else { "Add another destination…" },"plus",s.draft.len()==1,.Pick(s.draft.len()))
+        } else if s.step == 2 {
+            blue_switch(mut v,"launch","Sync on launch",!s.manual,.Manual)
+            caption(mut v,"mode",if s.manual { "On launch, only compare files. Use Sync now to copy missing files." } else { "PSync will check this folder and copy missing files each time you open the app." })
+            caption(mut v,"protect","Existing files are never replaced. Differences appear in Activity.")
+        } else {
+            for i in 0..s.draft.len() { folder_row(mut v,s.draft[i],i,false) }
+            caption(mut v,"mode",if s.manual { "After approval: copy manually." } else { "After approval: copy missing files on launch." })
+        }
+        ui.kit.divider_h(mut v,"line",.Light)
+        v.row("hint",ui.Box { gap:8.0,align:.Center }) { mut v =>
+            symbol(mut v,"check","checkmark.circle",17.0,BLUE)
+            caption(mut v,"help","You’ll review the first scan before any files are copied.")
+        }
+    }
+}
+
+fn wizard_footer(mut v: ui.View<Msg>,s: State) {
+    v.row("actions",ui.Box { gap:14.0,align:.Center }) { mut v =>
+        if s.step > 0 { action(mut v,"back","Back","",false,.Step(s.step-1)) }
+        v.space()
+        if s.draft.len() > 1 { caption(mut v,"count","Destinations: ${s.draft.len()-1}") }
+        if s.step == 3 { action(mut v,"save","Save & preview","",true,.Save) }
+        else if (s.step == 0 && !s.draft.is_empty()) || s.draft.len() > 1 {
+            let next = match s.step { 0 => "Destinations", 1 => "Continue to options", _ => "Review job" }
+            action(mut v,"next",next,"",true,.Step(s.step+1))
+        }
+    }
+}
+
+fn manage(mut v: ui.View<Msg>,s: State) {
+    folder_ui_manage(mut v,s)
+}
+
+fn settings(mut v: ui.View<Msg>,s: State) {
+    text(mut v,"launch","Copy missing files on launch",17.0,ui.FACE_SEMIBOLD,INK)
+    caption(mut v,"hint","Active folders scan at launch. Only approved folders with sync enabled copy automatically.")
+    let style = panel(mut v,WHITE,LINE,18.0)
+    v.col("config",ui.Box { style,gap:12.0 }) { mut v =>
+        if s.jobs.is_empty() { link(mut v,"new","Add a folder",.Page(1)) }
+        for i in 0..s.jobs.len() {
+            let j = s.jobs[i]
+            blue_switch(mut v,"auto$i",job_name(j),!(j.manual ?? false),.Toggle(i))
+        }
+    }
+    caption(mut v,"stop","Quitting stops all activity. PSync does not install a background service.")
+    blue_switch(mut v,"notify","Notify me when scans and backups finish",s.notifications,.Notify)
+    caption(mut v,"version","PSync 0.3    ·    ⌘N  Add folder      ⌘R  Scan      ⌘,  Settings      ⌘Q  Quit")
+}
+
+fn activity(mut v: ui.View<Msg>,s: State) {
+    let duplicates = s.page == 3
+    let rows = if duplicates { s.report.duplicates } else { s.report.details }
+    if duplicates {
+        caption(mut v,"help","Identical content in source folders. Expected backup copies are excluded. No files are removed.")
+    } else { caption(mut v,"help","Latest scan and transfer results. Conflicting files are left untouched.") }
+    if rows.is_empty() {
+        caption(mut v,"empty",if s.preview { "No entries for this scan." } else { "Run a scan to see results." })
+        return
+    }
+    let end = std.num.min(rows.len(),s.offset+30)
+    v.row("paging",ui.Box { gap:12.0,align:.Center }) { mut v =>
+        caption(mut v,"count","${s.offset+1}–$end of ${rows.len()}")
+        v.space()
+        if s.offset > 0 { action(mut v,"prev","Previous","",false,.Back) }
+        if end < rows.len() { action(mut v,"next","Next","",false,.Next) }
+    }
+    let style = panel(mut v,WHITE,LINE,16.0)
+    v.col("results",ui.Box { style,gap:11.0 }) { mut v =>
+        for i in s.offset..end {
+            if i > s.offset { ui.kit.divider_h(mut v,"line$i",.Light) }
+            let color = if rows[i].starts_with("Review") { AMBER } else { INK }
+            v.col("item$i",ui.Box { gap:3.0 }) { mut v =>
+                lines(mut v,rows[i],655.0,color)
+            }
+        }
+    }
+}

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <path id="tile" d="M512 100C693 100 784 100 854 170S924 331 924 512 924 784 854 854 693 924 512 924 240 924 170 854 100 693 100 512 100 240 170 170 331 100 512 100Z"/>
+    <linearGradient id="sky" x2=".72" y2="1">
+      <stop stop-color="#59f3f2"/><stop offset=".35" stop-color="#10b9ea"/>
+      <stop offset=".68" stop-color="#1277f2"/><stop offset="1" stop-color="#153cce"/>
+    </linearGradient>
+    <linearGradient id="rim" x2=".18" y2="1">
+      <stop stop-color="#fff" stop-opacity=".85"/><stop offset=".52" stop-color="#fff" stop-opacity=".1"/>
+      <stop offset="1" stop-color="#0827ac" stop-opacity=".65"/>
+    </linearGradient>
+    <linearGradient id="pearl" x2=".65" y2="1">
+      <stop stop-color="white"/><stop offset=".52" stop-color="#f7ffff"/><stop offset="1" stop-color="#a9e8ff"/>
+    </linearGradient>
+    <radialGradient id="lens"><stop stop-color="#0839a9"/><stop offset=".63" stop-color="#105bdd"/><stop offset="1" stop-color="#008ce3"/></radialGradient>
+    <filter id="shadow" x="-25%" y="-25%" width="150%" height="160%">
+      <feDropShadow dx="0" dy="15" stdDeviation="15" flood-color="#001435" flood-opacity=".28"/>
+    </filter>
+    <filter id="depth" x="-30%" y="-30%" width="160%" height="180%">
+      <feDropShadow dx="0" dy="10" stdDeviation="9" flood-color="#002991" flood-opacity=".42"/>
+    </filter>
+    <path id="arrow" d="M-288-36 A290 290 0 0 1 194-216 L235-258 Q250-271 253-249 L266-111 Q268-91 248-94 L110-108 Q88-111 104-127 L143-166 A219 219 0 0 0-218-27 A35.5 35.5 0 0 1-288-36Z"/>
+    <path id="blade" d="M-152-76 A170 170 0 0 1 -10-170 L44-76Z"/>
+  </defs>
+  <use href="#tile" fill="url(#sky)" filter="url(#shadow)"/>
+  <use href="#tile" fill="none" stroke="url(#rim)" stroke-width="9"/>
+  <g transform="translate(512 512)">
+    <circle r="186" fill="url(#lens)" stroke="#006ed8" stroke-width="6"/>
+    <g filter="url(#depth)">
+      <use href="#arrow" fill="url(#pearl)"/>
+      <use href="#arrow" transform="rotate(180)" fill="url(#pearl)"/>
+    </g>
+    <g transform="rotate(15)" stroke="#0968d7" stroke-width="7" stroke-linejoin="round">
+      <use href="#blade" fill="#bcfcff"/>
+      <use href="#blade" transform="rotate(60)" fill="#eeffff"/>
+      <use href="#blade" transform="rotate(120)" fill="#b5f5ff"/>
+      <use href="#blade" transform="rotate(180)" fill="#7eeafa"/>
+      <use href="#blade" transform="rotate(240)" fill="#4fd9fa"/>
+      <use href="#blade" transform="rotate(300)" fill="#70f5f5"/>
+    </g>
+  </g>
+</svg>

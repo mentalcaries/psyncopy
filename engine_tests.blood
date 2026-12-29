@@ -1,0 +1,243 @@
+namespace psync
+
+fn fixture(path: str) -> Root needs { Mac, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(path)?
+    Root { path: path.clone(), id: identity(path) }
+}
+
+fn row_status(d: Destination,rel: str) -> str {
+    for c in d.rows { if c.rel == rel { return c.status.clone() } }
+    "missing-row"
+}
+
+test "preview, adopt existing, verify new photos, keep conflicts and destination-only files" {
+    provide { std.sys.Host, Mac } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let a = fixture(temp.join("RAW")?)?
+        let b = fixture(temp.join("External")?)?
+        let c = fixture(temp.join("NAS")?)?
+        assert online(a)
+        std.sys.Fs.make_dir_all("${a.path}/Shoot")?
+        std.sys.write_text("${a.path}/Shoot/1.NEF","negative")?
+        std.sys.write_text("${a.path}/Shoot/1.on1","edit")?
+        std.sys.write_text("${a.path}/export.jpg","jpeg")?
+        std.sys.write_text("${a.path}/extra.jpg","jpeg")?
+        std.sys.write_text("${b.path}/export.jpg","jpeg")?
+        std.sys.write_text("${c.path}/extra.jpg","different")?
+        std.sys.write_text("${c.path}/archive.jpg","old")?
+        let jobs: Vec<Job> = [Job { source: a.clone(), targets: [b.clone(),c.clone()], approved: true }]
+        let preview = run_jobs(jobs,0)
+        assert preview.summaries[0].complete
+        assert preview.summaries[0].pending == 6
+        assert preview.summaries[0].bytes == 20
+        assert preview.summaries[0].destinations.len() == 2
+        assert preview.volumes.len() == 1
+        assert preview.files == 4
+        assert preview.duplicates.len() == 1
+        assert preview.pending == 6
+        assert preview.matches == 1
+        assert preview.warnings == 1
+        assert !preview.incomplete
+        let p0 = preview.summaries[0].destinations[0]
+        assert p0.online && p0.complete
+        assert p0.verified == 1 && p0.pending == 3 && p0.copied == 0
+        assert p0.different == 0 && p0.failed == 0 && p0.extras == 0
+        assert p0.rows.len() == 4
+        assert row_status(p0,"export.jpg") == "Identical"
+        assert row_status(p0,"Shoot/1.NEF") == "Missing"
+        assert row_status(p0,"Shoot/1.on1") == "Missing"
+        assert row_status(p0,"extra.jpg") == "Missing"
+        let p1 = preview.summaries[0].destinations[1]
+        assert p1.online && p1.complete
+        assert p1.verified == 0 && p1.pending == 3 && p1.different == 1
+        assert p1.failed == 0 && p1.extras == 1 && p1.rows.len() == 5
+        assert row_status(p1,"extra.jpg") == "Different"
+        assert row_status(p1,"archive.jpg") == "Destination only"
+        assert row_status(p1,"export.jpg") == "Missing"
+        assert !std.sys.Fs.exists("${b.path}/Shoot")?
+        let result = run_jobs(jobs,1)
+        assert result.copied == 6
+        assert result.failed == 0
+        assert !result.incomplete
+        assert result.summaries[0].complete
+        assert result.summaries[0].bytes == 20
+        let r0 = result.summaries[0].destinations[0]
+        assert r0.verified == 4 && r0.copied == 3 && r0.pending == 0
+        assert r0.rows.len() == 4
+        assert row_status(r0,"Shoot/1.NEF") == "Identical"
+        assert row_status(r0,"extra.jpg") == "Identical"
+        let r1 = result.summaries[0].destinations[1]
+        assert r1.verified == 3 && r1.copied == 3 && r1.pending == 0
+        assert r1.different == 1 && r1.extras == 1 && r1.failed == 0
+        assert row_status(r1,"Shoot/1.NEF") == "Identical"
+        assert row_status(r1,"extra.jpg") == "Different"
+        assert row_status(r1,"archive.jpg") == "Destination only"
+        assert std.sys.Fs.read_text("${b.path}/Shoot/1.on1")? == "edit"
+        assert std.sys.Fs.read_text("${c.path}/extra.jpg")? == "different"
+        assert std.sys.Fs.read_text("${c.path}/archive.jpg")? == "old"
+        let again = run_jobs(jobs,1)
+        assert again.copied == 0
+        assert again.matches == 7
+        assert again.summaries[0].destinations[0].verified == 4
+        assert again.summaries[0].destinations[1].verified == 3
+        assert again.summaries[0].destinations[1].complete
+    }
+}
+
+test "unapproved jobs and changed identities cannot write" {
+    provide { std.sys.Host, Mac } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let a = fixture(temp.join("local")?)?
+        let b = fixture(temp.join("target")?)?
+        std.sys.write_text("${a.path}/1.jpg","jpg")?
+        let jobs: Vec<Job> = [Job { source: a.clone(),targets: [b.clone()] }]
+        assert run_jobs(jobs,1).pending == 1
+        assert run_jobs(jobs,2).pending == 1
+        jobs[0].approved = true
+        jobs[0].targets[0].id = "different"
+        assert run_jobs(jobs,1).warnings == 1
+        assert !std.sys.Fs.exists("${b.path}/1.jpg")?
+    }
+}
+
+test "manual jobs stay read-only at startup and approval only runs one job" {
+    provide { std.sys.Host, Mac } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let a = fixture(temp.join("source")?)?
+        let b = fixture(temp.join("first")?)?
+        let c = fixture(temp.join("second")?)?
+        std.sys.write_text("${a.path}/test.jpg","image")?
+        let jobs: Vec<Job> = [
+            Job { source:a.clone(),targets:[b.clone()],approved:true,manual:.Some(true) },
+            Job { source:a.clone(),targets:[c.clone()],approved:true,manual:.Some(true) }
+        ]
+        assert run_jobs(jobs,1).pending == 2
+        assert run_jobs(jobs,4).copied == 1
+        assert !std.sys.Fs.exists("${b.path}/test.jpg")?
+        assert std.sys.Fs.exists("${c.path}/test.jpg")?
+        assert run_jobs(jobs,2).copied == 1
+    }
+}
+
+test "destination availability and failed copies are reported conservatively" {
+    provide { std.sys.Host, Mac } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let a = fixture(temp.join("source")?)?
+        let b = fixture(temp.join("offline")?)?
+        let c = fixture(temp.join("symlinked")?)?
+        let d = fixture(temp.join("conflict")?)?
+        std.sys.write_text("${a.path}/photo.jpg","photo")?
+        std.sys.Fs.symlink("photo.jpg","${c.path}/link")?
+        let offline = Root { path: b.path.clone(), id: "not-online" }
+        let jobs: Vec<Job> = [Job { source:a.clone(),targets:[offline,c.clone(),d.clone()],approved:true }]
+        std.sys.Fs.make_dir_all("${d.path}/photo.jpg")?
+        let preview = run_jobs(jobs,0)
+        assert preview.incomplete
+        assert preview.warnings == 2
+        assert !preview.summaries[0].complete
+        assert preview.summaries[0].destinations.len() == 3
+        let off = preview.summaries[0].destinations[0]
+        assert !off.online && !off.complete && off.rows.len() == 0
+        let sym = preview.summaries[0].destinations[1]
+        assert sym.online && !sym.complete
+        assert sym.verified == 0 && sym.rows.len() == 0
+        let conflict = preview.summaries[0].destinations[2]
+        assert conflict.online && conflict.complete
+        assert conflict.pending == 1 && conflict.failed == 0
+        assert conflict.rows.len() == 1
+        assert conflict.rows[0].status == "Missing"
+        let result = run_jobs(jobs,1)
+        assert result.failed == 1
+        assert result.copied == 0
+        assert result.incomplete
+        assert !result.summaries[0].complete
+        assert result.warnings == 3
+        let failed = result.summaries[0].destinations[2]
+        assert failed.online && !failed.complete
+        assert failed.failed == 1 && failed.verified == 0 && failed.copied == 0
+        assert failed.rows.len() == 1
+        assert failed.rows[0].status == "Failed"
+        assert !std.sys.Fs.exists("${b.path}/photo.jpg")?
+        assert !std.sys.Fs.exists("${c.path}/photo.jpg")?
+        assert !std.sys.Fs.exists("${d.path}/photo.jpg/photo.jpg")?
+    }
+}
+
+test "metadata recheck detects source changes additions and removals" {
+    provide { std.sys.Host, Mac } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let a = fixture(temp.join("source")?)?
+        std.sys.write_text("${a.path}/one.jpg","one")?
+        let r1 = Report {}
+        let t1 = inventory(a,mut r1)
+        assert t1.valid && unchanged(a,t1)
+        std.sys.write_text("${a.path}/one.jpg","changed")?
+        assert !unchanged(a,t1)
+        let r2 = Report {}
+        let t2 = inventory(a,mut r2)
+        assert t2.valid
+        std.sys.write_text("${a.path}/two.jpg","two")?
+        assert !unchanged(a,t2)
+        let r3 = Report {}
+        let t3 = inventory(a,mut r3)
+        assert t3.valid
+        std.sys.Fs.remove("${a.path}/two.jpg")?
+        assert !unchanged(a,t3)
+    }
+}
+
+test "suspended named jobs are skipped without filesystem access and keep their summary slot" {
+    provide { std.sys.Host, Mac } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let a = fixture(temp.join("source")?)?
+        let b = fixture(temp.join("untouched")?)?
+        let c = fixture(temp.join("target")?)?
+        std.sys.write_text("${a.path}/pic.jpg","pic")?
+        let missing = Root { path: temp.join("missing")?, id: "missing" }
+        let jobs: Vec<Job> = [
+            Job { source:missing.clone(),targets:[b.clone()],approved:true,
+                manual:.Some(false),name:.Some("Paused"),suspended:.Some(true) },
+            Job { source:a.clone(),targets:[c.clone()],approved:true,name:.Some("Photos") }
+        ]
+        let preview = run_jobs(jobs,0)
+        assert preview.summaries.len() == 2
+        assert !preview.summaries[0].complete
+        assert preview.summaries[0].files == 0
+        assert preview.summaries[0].bytes == 0
+        assert preview.summaries[0].warnings == 0
+        assert preview.summaries[0].destinations.len() == 0
+        assert preview.summaries[1].complete
+        assert preview.summaries[1].files == 1
+        assert preview.summaries[1].bytes == 3
+        assert preview.warnings == 0
+        assert !preview.incomplete
+        assert preview.pending == 1
+        let d0 = preview.summaries[1].destinations[0]
+        assert d0.online && d0.complete && d0.pending == 1
+        assert d0.rows.len() == 1 && d0.rows[0].status == "Missing"
+        let run = run_jobs(jobs,2)
+        assert run.copied == 1
+        assert run.warnings == 0
+        assert !run.incomplete
+        assert !run.summaries[0].complete
+        assert run.summaries[1].complete
+        let d1 = run.summaries[1].destinations[0]
+        assert d1.verified == 1 && d1.copied == 1 && d1.pending == 0
+        assert d1.rows.len() == 1 && d1.rows[0].status == "Identical"
+        assert !std.sys.Fs.exists("${b.path}/pic.jpg")?
+        assert std.sys.Fs.exists("${c.path}/pic.jpg")?
+        assert std.sys.Fs.read_text("${c.path}/pic.jpg")? == "pic"
+        let back: Vec<Job> = std.json.decode<Vec<Job>>(std.json.encode(jobs)) ?? []
+        assert back.len() == 2
+        assert (back[0].name ?? "") == "Paused"
+        assert back[0].suspended ?? false
+        assert !(back[1].suspended ?? false)
+        assert (back[1].name ?? "") == "Photos"
+    }
+}

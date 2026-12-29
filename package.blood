@@ -1,0 +1,15 @@
+Package {
+    name: "psync"
+    version: "0.3.0"
+    entry: "psync.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+    ]
+    toolchain: "0.0.26"
+    ffi: Ffi {
+        symbols: ["ps_*"]
+        macos: Link { c_sources: ["mac.m"], frameworks: ["Foundation"] }
+    }
+}

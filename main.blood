@@ -1,0 +1,377 @@
+namespace psync
+
+@derive(Eq)
+enum Msg {
+    Page(u64), Pick(u64), Drop(u64), Step(u64), Manual, Clear, Save, Remove(u64),
+    Preview, Sync, Approve(u64), Toggle(u64), Tick, Stop, Quit, Next, Back, Pause,
+    Open(u64,u64), OpenAll(u64), Pair(u64,u64), Compare(u64), Check(u64), Run(u64),
+    More(u64), Edit(u64), Rename(u64), Suspend(u64), Target(u64), Filter(u64),
+    Name(str), SaveName, Notify, ConfirmRemove, Retry
+}
+
+struct State {
+    dir: str
+    bundle: str = ""
+    scanned: str = ""
+    step: u64 = 0
+    manual: bool = false
+    jobs: Vec<Job> = []
+    draft: Vec<Root> = []
+    report: Report = Report {}
+    page: u64 = 0
+    offset: u64 = 0
+    busy: bool = false
+    preview: bool = false
+    note: str = ""
+    completion: str = ""
+    progress: str = ""
+    paused: bool = false
+    stopping: bool = false
+    started: u64 = 0
+    duration: u64 = 0
+    mode: u64 = 0
+    history: Vec<Record> = []
+    verified: Map<str,str> = Map.new()
+    history_ok: bool = true
+    notifications: bool = false
+    more: Option<u64> = .None
+    editing: Option<u64> = .None
+    name: str = ""
+    selected: u64 = 0
+    target: u64 = 0
+    filter: u64 = 0
+    compare_after: bool = false
+}
+
+fn accept(s: State, path: str) -> bool {
+    for item in s.draft { if overlap(path,item.path) { return false } }
+    for i in 0..s.jobs.len() {
+        if s.editing == .Some(i) { continue }
+        let j = s.jobs[i]
+        if overlap(path,j.source.path) { return false }
+        for d in j.targets { if overlap(path,d.path) { return false } }
+    }
+    true
+}
+
+fn retry_mode(s: State) -> Option<i32> {
+    if !s.preview || s.report.failed == 0 || s.mode == 0 || s.mode >= s.jobs.len()+3 { return .None }
+    .Some(s.mode.to_i32())
+}
+
+fn begin(mut s: State, mode: i32) needs { Mac, std.sys.Clock } {
+    if s.jobs.is_empty() { return }
+    s.mode = mode.to_u64()
+    s.started = std.sys.Clock.now()
+    s.paused = false
+    s.stopping = false
+    s.progress = ""
+    s.completion = ""
+    s.more = .None
+    s.compare_after = false
+    s.busy = Mac.start(mode) == 1
+    s.preview = false
+    s.report = Report {}
+    s.offset = 0
+    s.page = 0
+    s.note = if s.busy {
+        if mode == 0 { "Comparing files" } else { "Checking synced folders" }
+    } else { "Could not start the scan." }
+}
+
+fn save(mut s: State) -> bool needs { std.sys.Fs } {
+    if (try std.sys.write_text("${s.dir}/jobs.json",std.json.encode(s.jobs))).is_err() {
+        s.note = "Could not save configuration. Check folder permissions."
+        return false
+    }
+    true
+}
+
+fn reset_form(mut s: State) {
+    s.draft.clear()
+    s.step = 0
+    s.manual = false
+    s.editing = .None
+    s.more = .None
+    s.name = ""
+}
+
+fn invalidate(mut s: State) {
+    s.preview = false
+    s.report = Report {}
+    s.completion = ""
+    s.more = .None
+}
+
+fn open_root(root: Root) -> bool needs { Mac, Desktop } {
+    online(root) && Desktop.open(root.path) == 1
+}
+
+priv fn finder(mut s: State,i: u64,source: bool,all: bool,k: Option<u64>) needs { Mac, Desktop } {
+    if i >= s.jobs.len() { return }
+    let j = s.jobs[i]
+    let ok = !source || open_root(j.source)
+    for n in 0..j.targets.len() {
+        if all || k == .Some(n) {
+            if !open_root(j.targets[n]) { ok = false }
+        }
+    }
+    s.note = if ok { "" } else { "A folder is offline, has changed identity or couldn’t be opened." }
+}
+
+fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui.desktop.Host, std.sys.Fs, std.sys.Clock } {
+    if s.busy && !(m is .Tick) && !(m is .Stop) && !(m is .Quit) && !(m is .Pause) { return }
+    match m {
+        .Quit => {
+            if s.busy {
+                s.stopping = true
+                Mac.stop()
+                tick(mut s)
+            }
+            cmds.quit()
+        }
+        .Stop => { s.stopping = true; Mac.stop(); s.note = "Stopping…" }
+        .Pause => {
+            if !s.busy || s.stopping { return }
+            s.paused = !s.paused
+            Desktop.pause(if s.paused { 1 } else { 0 })
+        }
+        .Tick => tick(mut s)
+        .Page(i) => {
+            reset_form(mut s)
+            s.page = i
+            if i == 7 { s.selected = s.jobs.len() }
+            s.offset = 0
+            s.note = ""
+        }
+        .Next => s.offset += 30
+        .Back => { if s.offset >= 30 { s.offset -= 30 } }
+        .Clear => {
+            reset_form(mut s)
+            s.page = if s.jobs.is_empty() { 0 } else { 4 }
+            s.note = ""
+        }
+        .Open(i,k) => {
+            if k == 0 { finder(mut s,i,true,false,.None) }
+            else { finder(mut s,i,false,false,.Some(k-1)) }
+        }
+        .OpenAll(i) => finder(mut s,i,true,true,.None)
+        .Pair(i,k) => finder(mut s,i,true,false,.Some(k))
+        .More(i) => { s.more = if s.more == .Some(i) { .None } else { .Some(i) } }
+        .Target(i) => { s.target = i; s.filter = 0; s.offset = 0 }
+        .Filter(i) => { s.filter = i; s.offset = 0 }
+        .Compare(i) | .Check(i) => {
+            if i >= s.jobs.len() { return }
+            s.selected = i
+            s.target = 0
+            s.filter = 0
+            s.offset = 0
+            s.note = ""
+            if (m is .Check(_)) || !s.preview {
+                begin(mut s,0)
+                s.compare_after = true
+            } else { s.page = 6 }
+        }
+        .Run(i) => {
+            if i < s.jobs.len() && s.jobs[i].approved && !(s.jobs[i].suspended ?? false) {
+                begin(mut s,(i+3).to_i32())
+            }
+        }
+        .Notify => {
+            let value = if s.notifications { "off" } else { "on" }
+            if (try std.sys.write_text("${s.dir}/notifications",value)).is_err() {
+                s.note = "Could not save notification preference."
+                return
+            }
+            s.notifications = !s.notifications
+            if s.notifications { Desktop.notify("PSync notifications enabled") }
+        }
+        .Suspend(i) => {
+            if i >= s.jobs.len() { return }
+            let prev = s.jobs[i].suspended
+            s.jobs[i].suspended = .Some(!(prev ?? false))
+            if !save(mut s) { s.jobs[i].suspended = prev; return }
+            invalidate(mut s)
+            s.note = if prev ?? false { "Folder resumed. Scan to refresh." } else { "Folder paused. Future runs will skip it." }
+        }
+        .Edit(i) => {
+            if i >= s.jobs.len() { return }
+            reset_form(mut s)
+            s.editing = .Some(i)
+            s.draft.push(s.jobs[i].source.clone())
+            for d in s.jobs[i].targets { s.draft.push(d.clone()) }
+            s.manual = s.jobs[i].manual ?? false
+            s.page = 1
+            s.note = "Saving changes requires a new preview and approval."
+        }
+        .Rename(i) => {
+            if i >= s.jobs.len() { return }
+            s.selected = i
+            s.page = 8
+            s.note = ""
+            s.name = job_name(s.jobs[i])
+        }
+        .Name(value) => s.name = value.clone()
+        .SaveName => {
+            let i = s.selected
+            let value = s.name.trim()
+            if value.is_empty() || value.len() > 96 { s.note = "Enter a short display name."; return }
+            if i >= s.jobs.len() { return }
+            let old = s.jobs[i].name.clone()
+            s.jobs[i].name = .Some(value.clone())
+            if !save(mut s) { s.jobs[i].name = move old; return }
+            reset_form(mut s)
+            s.page = 4
+            s.note = ""
+        }
+        .Step(i) => { s.step = i; s.note = "" }
+        .Manual => s.manual = !s.manual
+        .Drop(i) => {
+            if i > 0 && i < s.draft.len() { let _ = s.draft.remove(i) ?? { return } }
+        }
+        .Pick(index) => {
+            let source = index == 0
+            let opts = ui.desktop.OpenFileOptions {
+                can_choose_files: false, can_choose_directories: true
+                prompt: .Some(if source { "Choose source" } else { "Choose destination" })
+            }
+            let .Ok(choice) = try ui.desktop.open_files(opts) else {
+                s.note = "Folder picker unavailable."
+                return
+            }
+            let .Some(paths) = choice else { return }
+            if paths.is_empty() { return }
+            let .Ok(path) = try std.path.resolve(paths[0]) else {
+                s.note = "Unable to resolve the selected folder."
+                return
+            }
+            let same = index < s.draft.len() && s.draft[index].path == path
+            if (!same && !accept(s,path)) || overlap(path,s.dir) {
+                s.note = "Choose a separate folder outside existing jobs and PSync data."
+                return
+            }
+            let id = identity(path)
+            if id.is_empty() {
+                s.note = "Cannot identify this volume. Check the connection and permissions."
+                return
+            }
+            if index < s.draft.len() { s.draft[index] = Root { path, id } }
+            else { s.draft.push(Root { path, id }) }
+            if source { s.step = 1 }
+            s.note = ""
+        }
+        .Save => {
+            if s.draft.len() < 2 { return }
+            let prev = s.jobs.clone()
+            let job = Job { source: s.draft[0].clone(), targets: s.draft.slice(1,s.draft.len()), manual: .Some(s.manual) }
+            if s.editing is .Some(i) {
+                if i >= s.jobs.len() { return }
+                job.name = s.jobs[i].name.clone()
+                s.jobs[i] = move job
+            } else { s.jobs.push(move job) }
+            if !save(mut s) { s.jobs = move prev; return }
+            reset_form(mut s)
+            begin(mut s,0)
+        }
+        .Remove(i) => {
+            if i >= s.jobs.len() { return }
+            s.page = 9
+            s.selected = i
+            s.note = ""
+        }
+        .ConfirmRemove => {
+            let i = s.selected
+            if i >= s.jobs.len() { return }
+            let prev = s.jobs.clone()
+            let _ = s.jobs.remove(i) ?? { return }
+            if !save(mut s) { s.jobs = move prev; return }
+            invalidate(mut s)
+            s.note = "Folder removed from PSync. Files remain in place."
+            s.page = 4
+        }
+        .Preview => begin(mut s,0)
+        .Sync => begin(mut s,2)
+        .Retry => {
+            if retry_mode(s) is .Some(mode) { begin(mut s,mode) }
+        }
+        .Toggle(i) => {
+            if i >= s.jobs.len() { return }
+            let old = s.jobs[i].manual
+            s.jobs[i].manual = .Some(!(old ?? false))
+            if !save(mut s) { s.jobs[i].manual = old; return }
+            // Launch scope depends on these preferences. Don't widen a retry.
+            if s.mode == 1 && s.report.failed > 0 { invalidate(mut s) }
+            s.note = "Launch preference saved."
+        }
+        .Approve(i) => {
+            if !s.preview || i >= s.jobs.len() || i >= s.report.summaries.len() || !s.report.summaries[i].complete || (s.jobs[i].suspended ?? false) { return }
+            let prev = s.jobs.clone()
+            s.jobs[i].approved = true
+            if !save(mut s) { s.jobs = move prev; return }
+            begin(mut s,(i+3).to_i32())
+        }
+    }
+}
+
+fn shell(s: State, mut sh: ui.app.Shell<u64,Msg>) {
+    sh.window_with(1,"PSync",ui.app.WindowSpec {
+        theme: .Light
+        kind: .Standard {
+            initial_size: ui.Size { w: 1140.0,h: 740.0 }
+            min: .Some(ui.Size { w: 1010.0,h: 625.0 })
+        }
+    })
+    sh.on_close(.Quit)
+    sh.on_quit(.Quit)
+    if s.busy { sh.every("worker",std.time.millis(400),.Tick) }
+}
+
+fn launch(dir: str, jobs: Vec<Job>) -> u8 needs { Mac, Desktop, std.sys.Clock, std.sys.Fs, ui.WindowHost, ui.desktop.Host } {
+    let s = State { dir: dir.clone(), jobs: jobs.clone(), bundle: info(0) }
+    s.notifications = (std.sys.Fs.read_text("$dir/notifications") ?? "off") == "on"
+    if std.sys.Fs.exists("$dir/history.json") ?? true {
+        let data = std.sys.Fs.read_text("$dir/history.json") ?? ""
+        if (try std.json.decode<Logbook>(data)) is .Ok(log) {
+            s.history = log.entries.clone()
+            s.verified = log.verified.clone()
+        } else { s.history_ok = false }
+    }
+    if s.jobs.is_empty() { s.page = 1 } else { begin(mut s,1) }
+    let runner = ui.app.Runner.open<u64,Msg>()
+    defer runner.close()
+    defer Mac.stop()
+    while runner.next(mut s,shell,draw,|mut state, move msg, mut cmds| {
+        handle(mut state,msg,mut cmds)
+    }) {}
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Mac, Desktop, ui.WindowHost, ui.desktop.DesktopSys } {
+        provide { ui.desktop.Host.Live } {
+            let home = std.sys.Env.var("HOME") ?? ""
+            if home.is_empty() { return 2 }
+            let dir = "$home/Library/Application Support/PSync"
+            if (try std.sys.Fs.make_dir_all(dir)).is_err() { return 2 }
+            let file = "$dir/jobs.json"
+            let args = std.os.args()
+            let worker = args.len() == 3 && args[0] == "--worker"
+            if !worker && Mac.lock("$dir/window.lock") == 0 { return 6 }
+            let jobs: Vec<Job> = []
+            if std.sys.Fs.exists(file) ?? true {
+                let data = std.sys.Fs.read_text(file) ?? ""
+                let .Ok(saved) = try std.json.decode<Vec<Job>>(data) else { return 3 }
+                jobs = move saved
+            }
+            if worker {
+                let parent = Mac.parent()
+                if parent <= 1 || args[2] != "$parent" { return 4 }
+                let result = run_jobs(jobs,std.num.parse_u64(args[1]) ?? 0)
+                let path = "$dir/report-$parent.json"
+                if (try std.sys.write_text(path,std.json.encode(result))).is_err() { return 5 }
+                return 0
+            }
+            launch(dir,jobs)
+        }
+    }
+}
