@@ -1,4 +1,4 @@
-# PSync 0.3 — development preview
+# PSync 0.3.1 — development preview
 
 Native Apple Silicon Mac app. Blood 0.0.26 implements the interface, job
 configuration and comparison policy. `mac.m` handles process management,
@@ -23,6 +23,20 @@ volume identity, streaming CommonCrypto SHA-256 and exclusive file creation.
    use **Compare** to inspect individual files. **Edit** resets approval.
    **Rename** changes the display name only. Removing a mapping leaves the
    files on disk.
+
+## Changing a destination
+
+In **Synced Folders**, choose **Change location…** beside the destination.
+You can replace a folder with a child or parent if the new path stays separate
+from the source, other configured roots and PSync data. **Change & scan** saves
+the replacement and runs a read-only scan. Review the new path and select
+**Approve & run** to enable copying for the folder again. Existing files stay
+in place. A paused folder stays paused until resumed.
+
+Select a device under **Storage** to see capacity at the last scan, configured
+folders and actions. **Sync folder** applies to all destinations of that folder.
+**History** and **Previous locations** show recorded changes. Finder opens an
+old folder only if its identity still matches.
 
 ## Reading results
 
