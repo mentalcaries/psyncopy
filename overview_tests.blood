@@ -1,0 +1,62 @@
+namespace psync
+
+fn verified_overview_fixture() -> State {
+    State {
+        dir:"/config", preview:true, duration:37,
+        jobs:[Job {
+            source:Root { path:"/Photos",id:"source" },
+            targets:[Root { path:"/Backup",id:"target" }], approved:true
+        }],
+        report:Report {
+            files:12, matches:12,
+            summaries:[Summary {
+                files:12, complete:true,
+                destinations:[Destination { online:true,complete:true,verified:12 }]
+            }]
+        }
+    }
+}
+
+test "overview title requires both a complete report and fully verified destinations" {
+    let s = verified_overview_fixture()
+    assert overview_title(s) == "All backups verified"
+    s.report.incomplete = true
+    assert overview_title(s) != "All backups verified"
+    s.report.incomplete = false
+    s.report.summaries[0].destinations[0].verified = 11
+    assert overview_title(s) != "All backups verified"
+}
+
+test "overview title excludes paused folders, unchecked folders and paused scans" {
+    let s = verified_overview_fixture()
+    s.jobs[0].suspended = .Some(true)
+    assert overview_title(s) != "All backups verified"
+    s.jobs[0].suspended = .None
+    s.preview = false
+    s.report = Report {}
+    assert overview_title(s) != "All backups verified"
+    s.busy = true
+    s.paused = true
+    assert overview_title(s) != "All backups verified"
+}
+
+test "overview detail shows verified file count without zero copies or elapsed time" {
+    let s = verified_overview_fixture()
+    let detail = overview_detail(s)
+    assert detail.contains("12 files")
+    assert !detail.contains("0 copied")
+    assert !detail.contains("0 copies")
+    assert !detail.contains("37")
+    s.duration = 0
+    assert overview_detail(s) == detail
+}
+
+test "overview age uses whole minutes and hours at the boundaries" {
+    assert overview_age(0) == "Just now"
+    assert overview_age(59) == "Just now"
+    assert overview_age(60) == "1 minute ago"
+    assert overview_age(119) == "1 minute ago"
+    assert overview_age(300) == "5 minutes ago"
+    assert overview_age(3599) == "59 minutes ago"
+    assert overview_age(3600) == "1 hour ago"
+}

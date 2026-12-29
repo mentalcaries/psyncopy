@@ -6,6 +6,12 @@ extern service Mac {
     fn status() -> i32 = "ps_status"
     fn stop() = "ps_stop"
     fn parent() -> i32 = "ps_parent"
+    fn resume_dir(config:[u8]) = "ps_resume_dir"
+    fn resumed() -> u64 = "ps_resumed"
+    fn interrupted(sid:[u8],did:[u8],expected:[u8],rel:[u8]) -> i32 = "ps_interrupted"
+    fn index_begin(config:[u8],mapping:[u8],mode:i32) = "ps_index_begin"
+    fn index_end(complete:i32) = "ps_index_end"
+    fn index_hash(path:[u8],root:[u8],mut out:[u8],fresh:i32) -> i32 = "ps_index_hash"
     fn identity(path: [u8], mut out: [u8]) -> i32 = "ps_identity"
     fn hash(path: [u8], mut out: [u8]) -> i32 = "ps_hash"
     fn lock(path: [u8]) -> i32 = "ps_lock"
@@ -39,6 +45,7 @@ struct Comparison { rel: str, status: str }
 
 @derive(std.Json)
 struct Destination {
+    cached: u64 = 0
     online: bool = false
     complete: bool = false
     verified: u64 = 0
@@ -62,6 +69,7 @@ struct Summary {
 
 @derive(std.Json)
 struct Report {
+    reused: u64 = 0
     mapping: str = ""
     mode: u64 = 0
     files: u64 = 0
@@ -105,8 +113,9 @@ fn copy_error(code: i32) -> str {
         -6 => "Checksum verification failed"
         -7 => "File changed during verification"
         -8 => "Cannot publish copy safely; check existing file and permissions"
-        -9 => "Incomplete copy possible; check destination before retrying"
+        -9 => "Final write interrupted. PSync cannot resume a visible file. Review it and move it aside before retrying"
         -10 => "Operation cancelled"
+        -11 => "Partial copy could not be validated. Review the staging file before retrying"
         _ => "Invalid or unsupported path"
     }
 }
@@ -148,7 +157,7 @@ struct Meta {
     mode: u16 = 0
 }
 
-struct Item { rel: str, hash: Vec<u8>, meta: Meta, size: u64 }
+struct Item { rel: str, hash: Vec<u8>, meta: Meta, size: u64, cached: bool = false }
 struct Tree {
     items: Vec<Item> = []
     index: Map<str,u64> = Map.new()
@@ -219,7 +228,8 @@ fn collect(root: Root, sub: str, mut t: Tree, mut r: Report)
             continue
         }
         if Mac.cancelled() != 0 { t.cancelled = true; t.valid = false; return }
-        let hashed = Mac.hash(file,mut bytes.items.slice_mut(0,32))
+        let hashed = Mac.index_hash(file,root.id,mut bytes.items.slice_mut(0,32),0)
+        if hashed == 2 { r.reused += 1 }
         if Mac.cancelled() != 0 { t.cancelled = true; t.valid = false; return }
         if hashed == 0 {
             warn(mut r,"Skipped link, special file or unstable file: $file")
@@ -232,7 +242,7 @@ fn collect(root: Root, sub: str, mut t: Tree, mut r: Report)
             t.valid = false
         }
         t.index.insert(key,t.items.len())
-        t.items.push(Item { rel, hash: move bytes, meta: meta_of(st), size: st.len })
+        t.items.push(Item { rel, hash: move bytes, meta: meta_of(st), size: st.len, cached:hashed == 2 })
         t.bytes += st.len
         t.done += 1
         counts(0,t.done,0)
@@ -317,9 +327,10 @@ fn copies_stable(root: Root, check: Recheck,mut r: Report) -> bool needs { Mac, 
 fn discard_verification(mut d: Destination) -> u64 {
     let matches = d.verified - std.num.min(d.verified,d.copied)
     d.verified = 0
+    d.cached = 0
     d.complete = false
     for row in mut d.rows {
-        if row.status == "Identical" { row.status = "Failed" }
+        if row.status == "Identical" || row.status == "Unchanged" { row.status = "Failed" }
     }
     matches
 }
@@ -493,11 +504,18 @@ fn run_jobs(jobs: Vec<Job>, mode: u64) -> Report needs { Mac, std.sys.Fs } {
                     let existing = target.items[idx]
                     if existing.rel == f.rel && existing.hash == f.hash {
                         expected.insert(f.rel.clone(),existing.meta)
-                        r.matches += 1
-                        out.verified += 1
-                        out.rows.push(Comparison { rel: f.rel.clone(), status: "Identical" })
+                        if f.cached || existing.cached {
+                            out.cached += 1
+                            out.rows.push(Comparison { rel:f.rel.clone(),status:"Unchanged" })
+                        } else {
+                            r.matches += 1
+                            out.verified += 1
+                            out.rows.push(Comparison { rel: f.rel.clone(), status: "Identical" })
+                        }
                     } else {
-                        warn(mut r,"Different content or spelling: $path")
+                        if Mac.interrupted(j.source.id,dest.id,f.hash,f.rel) != 0 {
+                            warn(mut r,"Possible interrupted transfer. PSync cannot resume a visible file. Review it and move it aside before retrying: $path")
+                        } else { warn(mut r,"Different content or spelling: $path") }
                         out.different += 1
                         out.rows.push(Comparison { rel: f.rel.clone(), status: "Different" })
                     }
@@ -521,7 +539,7 @@ fn run_jobs(jobs: Vec<Job>, mode: u64) -> Report needs { Mac, std.sys.Fs } {
                         // Capture the public file before hashing, never a later
                         // replacement that hasn't itself passed verification.
                         let initial = try std.sys.Fs.stat(path)
-                        let got = Mac.hash(path,mut check.items.slice_mut(0,32))
+                        let got = Mac.index_hash(path,dest.id,mut check.items.slice_mut(0,32),1)
                         verify_done += 1
                         counts(2,verify_done,copy_total)
                         Mac.progress(2,path,0,0)
@@ -541,7 +559,9 @@ fn run_jobs(jobs: Vec<Job>, mode: u64) -> Report needs { Mac, std.sys.Fs } {
                             out.copied += 1
                             out.verified += 1
                             out.rows.push(Comparison { rel: f.rel.clone(), status: "Identical" })
-                            r.details.push("Copied   ·   $path")
+                            let resumed = Mac.resumed()
+                            if resumed > 0 { r.details.push("Resumed from ${folder_ui_size(resumed)}   ·   $path") }
+                            else { r.details.push("Copied   ·   $path") }
                         } else {
                             r.failed += 1
                             out.failed += 1
@@ -573,9 +593,13 @@ fn run_jobs(jobs: Vec<Job>, mode: u64) -> Report needs { Mac, std.sys.Fs } {
             if !aborted {
                 for f in target.items {
                     if !src.index.contains(std.text.ascii_lower_str(f.rel)) {
+                        if f.rel.ends_with(".partial") && !(std.sys.Fs.exists(std.path.join(dest.path,f.rel)) ?? true) { continue }
                         out.extras += 1
                         out.rows.push(Comparison { rel: f.rel.clone(), status: "Destination only" })
-                        r.details.push("Destination only   ·   ${dest.path}/${f.rel}")
+                        let leaf = std.path.file_name(f.rel) ?? ""
+                        if leaf.starts_with(".psync-") && leaf.ends_with(".partial") {
+                            r.details.push("Review possible interrupted copy   ·   ${dest.path}/${f.rel}")
+                        } else { r.details.push("Destination only   ·   ${dest.path}/${f.rel}") }
                     }
                 }
             }

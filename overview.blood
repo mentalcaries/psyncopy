@@ -1,0 +1,61 @@
+namespace psync
+
+fn overview_age(seconds:u64) -> str {
+    if seconds < 60 { return "Just now" }
+    if seconds < 120 { return "1 minute ago" }
+    if seconds < 3600 { return "${seconds/60} minutes ago" }
+    if seconds < 7200 { return "1 hour ago" }
+    if seconds < 86400 { return "${seconds/3600} hours ago" }
+    if seconds < 172800 { return "Yesterday" }
+    "${seconds/86400} days ago"
+}
+
+fn overview_title(s:State) -> str {
+    if s.busy { return if s.paused { "Paused" } else { s.note.clone() } }
+    if s.jobs.is_empty() { return "Choose your first folder" }
+    if !s.preview { return if s.completion.is_empty() { "Ready to scan" } else { s.completion.clone() } }
+    if s.report.failed > 0 { return "Backup incomplete" }
+    let result = outcome(s)
+    if result.ends_with("All copies verified") { return "All backups verified" }
+    if s.report.incomplete { return "Verification incomplete" }
+    if s.report.pending > 0 && s.report.warnings == 0 { return "Files waiting for backup" }
+    result
+}
+
+fn overview_detail(s:State) -> str {
+    if s.busy { return if s.progress.is_empty() { "Checking file contents…" } else { s.progress.clone() } }
+    if s.jobs.is_empty() { return "Choose a source and its backup locations." }
+    if !s.preview { return "Scan to check your backup locations." }
+    let r = s.report
+    let parts:Vec<str> = []
+    let offline:u64 = 0
+    for x in r.summaries {
+        for d in x.destinations { if !d.online { offline += 1 } }
+    }
+    if offline > 0 { parts.push(if offline == 1 { "1 destination offline" } else { "$offline destinations offline" }) }
+    if r.failed > 0 { parts.push(if r.failed == 1 { "1 copy failed" } else { "${r.failed} copies failed" }) }
+    if r.pending > 0 { parts.push("${r.pending} pending") }
+    if parts.is_empty() {
+        if r.warnings > 0 || r.incomplete { return "Review the latest scan for details." }
+        if r.copied > 0 { parts.push(if r.copied == 1 { "1 copy added" } else { "${r.copied} copies added" }) }
+        else if r.files > 0 { parts.push(if r.files == 1 { "1 file" } else { "${r.files} files" }) }
+        else { return "No active files were checked." }
+        let age = overview_age((std.num.max(s.now,s.checked_at)-s.checked_at)/1000000000)
+        parts.push(if age == "Just now" { "Checked just now" } else if age == "Yesterday" { "Checked yesterday" } else { "Checked $age" })
+    }
+    std.text.join(parts,"  ·  ")
+}
+
+fn run_details(mut v:ui.View<Msg>,s:State) {
+    let sync = false
+    for i in 0..s.jobs.len() { if writing(s,i) { sync = true } }
+    let kind = if sync { "Backup" } else { "Read-only scan" }
+    let time = if s.duration == 0 { "Under a second" } else if s.duration == 1 { "1 second" } else { "${s.duration} seconds" }
+    let r = s.report
+    let style = panel(mut v,WHITE,LINE,16.0)
+    v.col("run",ui.Box { style,gap:7.0 }) { mut v =>
+        text(mut v,"type","$kind  ·  ${s.scanned}  ·  $time",15.0,ui.FACE_SEMIBOLD,INK)
+        lines(mut v,"${r.files} source files  ·  ${r.copied} copied  ·  ${verified_count(s)} verified  ·  ${r.pending} pending  ·  ${r.warnings} warnings",610.0,SLATE)
+        if r.reused > 0 { lines(mut v,"${r.reused} saved checksums reused. Run Scan for changes for fresh verification.",610.0,SLATE) }
+    }
+}

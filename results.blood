@@ -1,6 +1,9 @@
 namespace psync
 
 extern service Desktop {
+    fn menu(paused:i32) -> i32 = "ps_menu"
+    fn confirm(kind:i32,name:[u8],detail:[u8]) -> i32 = "ps_confirm"
+    fn rename(name:[u8],mut out:[u8]) -> u64 = "ps_rename"
     fn poll(mut text: [u8]) -> u64 = "ps_poll"
     fn pause(paused: i32) = "ps_pause"
     fn open(path: [u8]) -> i32 = "ps_open"
@@ -54,21 +57,13 @@ fn progress_fraction(label: str) -> Option<f32> {
     .None
 }
 
-fn confirm_folder(mut v: ui.View<Msg>,s: State) {
-    if s.selected >= s.jobs.len() { return }
-    let style = panel(mut v,WHITE,LINE,22.0)
-    v.col("confirmation",ui.Box { style,gap:16.0 }) { mut v =>
-        lines(mut v,s.jobs[s.selected].source.path,620.0,SLATE)
-        if s.page == 8 {
-            caption(mut v,"label","Display name in PSync. The original folder name stays unchanged.")
-            let field = panel(mut v,WHITE,BLUE,8.0)
-            v.field("name","Display name",s.name,ui.FieldSpec { style:field },|move value| { Msg.Name(move value) })
-            action(mut v,"save","Save name","",true,.SaveName)
-        } else {
-            caption(mut v,"help","Remove this folder from PSync? The source and all backups will stay in place.")
-            action(mut v,"remove","Remove from PSync","minus.circle",false,.ConfirmRemove)
-        }
-    }
+fn scan_age(s:State) -> str {
+    if !s.preview || s.now < s.checked_at { return "" }
+    let minutes = (s.now-s.checked_at)/60000000000
+    if minutes == 0 { return "Just now" }
+    if minutes < 60 { return "$minutes min ago" }
+    if minutes < 1440 { return "${minutes/60} hr ago" }
+    "${minutes/1440}d ago"
 }
 
 fn verification_key(j: Job,k: u64) -> str {
@@ -87,6 +82,7 @@ fn destination_status(d: Destination,files: u64) -> str {
     if d.different > 0 { return "Different" }
     if d.pending > 0 { return "Pending" }
     if files == 0 { return "Empty" }
+    if d.cached > 0 && d.verified+d.cached == files { return "Unchanged" }
     if d.verified != files { return "Incomplete" }
     "Verified"
 }
@@ -96,13 +92,16 @@ fn summary_status(s: State,i: u64) -> str {
     if !s.preview || i >= s.report.summaries.len() { return "Not checked" }
     let x = s.report.summaries[i]
     let good: u64 = 0
+    let cached: u64 = 0
     let status = "Incomplete"
     for d in x.destinations {
         let label = destination_status(d,x.files)
         if label == "Verified" { good += 1 }
+        else if label == "Unchanged" { cached += 1 }
         else if status != "Failed" { status = label.clone() }
     }
-    if good > 0 {
+    if cached > 0 && cached+good == s.jobs[i].targets.len() && x.complete && x.warnings == 0 && x.pending == 0 { return "Unchanged" }
+    if good+cached > 0 {
         if good == s.jobs[i].targets.len() && x.complete && x.warnings == 0 && x.pending == 0 { return "Verified" }
         return "Partial"
     }
@@ -117,15 +116,22 @@ fn writing(s: State,i: u64) -> bool {
 
 fn outcome(s: State) -> str {
     let verified: u64 = 0
+    let unchanged: u64 = 0
     let active: u64 = 0
     let sync = false
     for i in 0..s.jobs.len() {
         if s.jobs[i].suspended ?? false { continue }
         active += 1
-        if summary_status(s,i) == "Verified" { verified += 1 }
+        let status = summary_status(s,i)
+        if status == "Verified" { verified += 1 }
+        if status == "Unchanged" { unchanged += 1 }
         if writing(s,i) { sync = true }
     }
     if active == 0 { return "All folders paused" }
+    if unchanged > 0 && unchanged+verified == active && !s.report.incomplete && s.report.warnings == 0 && s.report.pending == 0 {
+        if active < s.jobs.len() { return "Active folders up to date · Some paused" }
+        return "Incremental scan complete"
+    }
     if verified == active && !s.report.incomplete && s.report.warnings == 0 && s.report.pending == 0 {
         if active < s.jobs.len() { return "Active folders verified · Some paused" }
         if sync { return "Backup complete · All copies verified" }
@@ -223,7 +229,9 @@ fn save_history(mut s:State) needs { std.sys.Fs } {
 fn finish(mut s: State,interrupted: str) needs { std.sys.Fs, std.sys.Clock, Desktop } {
     s.busy = false
     s.paused = false
-    s.duration = (std.sys.Clock.now()-s.started)/1000000000
+    s.now = std.sys.Clock.now()
+    s.checked_at = s.now
+    s.duration = (s.now-s.started)/1000000000
     let stamp = timestamp()
     s.scanned = stamp.clone()
     s.preview = interrupted.is_empty()

@@ -1,0 +1,92 @@
+namespace psync
+
+fn folder_matches(job:Job,query:str) -> bool {
+    if query.is_empty() { return true }
+    let key = std.text.lower(query.trim())
+    if std.text.lower(job_name(job)).contains(key) || std.text.lower(job.source.path).contains(key) { return true }
+    for target in job.targets {
+        if std.text.lower(target.path).contains(key) { return true }
+    }
+    false
+}
+
+fn folder_expanded(s:State,i:u64) -> bool {
+    if i >= s.jobs.len() { return false }
+    s.disclosure.lookup(s.jobs[i].source.id) ?? (i == 0)
+}
+
+fn toggle_folder(mut s:State,i:u64) needs { std.sys.Fs } {
+    if i >= s.jobs.len() { return }
+    let value = !folder_expanded(s,i)
+    s.disclosure.insert(s.jobs[i].source.id.clone(),value)
+    if (try std.sys.write_text("${s.dir}/disclosure.json",std.json.encode(s.disclosure))).is_err() {
+        s.note = "Couldn’t save the expanded folder list."
+    }
+}
+
+fn manage_menu(mut s:State,i:u64) needs { Desktop,std.sys.Fs } {
+    if i >= s.jobs.len() || s.busy || s.editing.is_some() { return }
+    let paused = s.jobs[i].suspended ?? false
+    let option = Desktop.menu(if paused { 1 } else { 0 })
+    let name = job_name(s.jobs[i])
+    if option == 0 { return }
+    s.note = ""
+    let prev = s.jobs.clone()
+    match option {
+        1 => {
+            let buf = Vec.filled<u8>(512,0)
+            let n = Desktop.rename(name,mut buf.items.slice_mut(0,512))
+            if n == 0 { return }
+            if n > 512 { s.note = "Name too long."; return }
+            let value = (std.text.from_utf8(buf.slice(0,n)) ?? "").trim()
+            if value.is_empty() || value.len() > 96 { s.note = "Enter a short display name."; return }
+            s.jobs[i].name = .Some(value.clone())
+        }
+        2 => { load_edit(mut s,i); return }
+        3 => s.jobs[i].suspended = .Some(!paused)
+        4 => {
+            if Desktop.confirm(0,name,s.jobs[i].source.path) != 1 { return }
+            let _ = s.jobs.remove(i) ?? { return }
+        }
+        _ => return
+    }
+    if !save(mut s) { s.jobs = move prev; return }
+    if option == 1 { s.query = ""; s.searching = false; return }
+    invalidate(mut s)
+    if option == 4 {
+        s.note = "Removed from PSync. Files remain in place."
+        s.query = ""
+        s.searching = false
+    } else if paused { s.note = "Resumed. Scan to refresh." }
+}
+
+fn edit_sheet(mut v:ui.View<Msg>,s:State,i:u64) {
+    let scrim = v.style(ui.Style { overlay:true,blocks_input:true,bg:.Some(ui.Color.from_rgb(0x192943,0.29)) })
+    let sheet = v.style(ui.Style {
+        bg:.Some(rgb(0xfaFBFD)),radius:23.0,border:.Some(rgb(WHITE)),border_w:1.0
+        shadow_blur:28.0,shadow_dy:10.0,shadow_alpha:0.22,pad:ui.Insets.all(22.0)
+    })
+    v.col("scrim",ui.Box { style:scrim,w:.Fill,h:.Fill,align:.Center,justify:.Center }) { mut v =>
+        v.col("sheet",ui.Box { style:sheet,w:.Fixed(670.0),gap:16.0 }) { mut v =>
+            v.describe_dialog()
+            text(mut v,"edit","Edit folders",19.0,ui.FACE_SEMIBOLD,INK)
+            lines(mut v,job_name(s.jobs[i]),600.0,SLATE)
+            v.scroll("locations",ui.Box { h:.Fixed(270.0) }) { mut v =>
+                v.col("roots",ui.Box { gap:10.0 }) { mut v =>
+                    for n in 0..s.draft.len() { folder_row(mut v,s.draft[n],n,true) }
+                }
+            }
+            lines(mut v,if s.note.is_empty() { "Changing folders requires a new scan and approval. Existing files stay in place." } else { s.note.clone() },600.0,if s.note.is_empty() { SLATE } else { AMBER })
+            v.row("buttons",ui.Box { gap:10.0,align:.Center }) { mut v =>
+                if s.blocked.is_none() { link(mut v,"add","+  Add destination…",.Pick(s.draft.len())) }
+                v.space()
+                action(mut v,"cancel","Cancel","",false,.Clear)
+                if s.blocked is .Some(n) { action(mut v,"retry","Choose again…","",true,.Pick(n)) }
+                else if s.draft.len() >= 2 {
+                    let label = if has_changes(s) { "Review changes" } else if same_root(s.jobs[i].source,s.draft[0]) { "Done" } else { "Save & preview" }
+                    action(mut v,"save",label,"",true,.Save)
+                }
+            }
+        }
+    }
+}

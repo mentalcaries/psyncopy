@@ -6,8 +6,8 @@
 <key>CFBundleName</key><string>PSync</string>
 <key>CFBundleIconFile</key><string>Fold.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.3.1</string>
-<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleShortVersionString</key><string>0.3.3</string>
+<key>CFBundleVersion</key><string>7</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSRemovableVolumesUsageDescription</key><string>Compare and copy files in the backup folders you select.</string>
 <key>NSNetworkVolumesUsageDescription</key><string>Compare and copy files on your selected network shares.</string>

@@ -92,15 +92,24 @@ fn storage_sidebar(mut v: ui.View<Msg>,s: State) {
             let d = s.storage[i]
             let active = s.page == 10 && s.disk == i
             let style = v.style(ui.Style {
-                bg:.Some(rgb(if active { 0xc8defb } else { 0xe6eef9 }))
-                hover_bg:.Some(rgb(0xd5e4f7)),radius:9.0,pad:ui.Insets.xy(12.0,0.0)
+                bg:if active { .Some(ui.Color.from_rgb(WHITE,0.74)) } else { .None }
+                hover_bg:.Some(ui.Color.from_rgb(WHITE,0.55)),radius:16.0,pad:ui.Insets.xy(12.0,0.0)
             })
-            v.row("disk$i",ui.Box { style,h:.Fixed(38.0),align:.Center,gap:10.0 }) { mut v =>
+            v.row("disk$i",ui.Box { style,h:.Fixed(51.0),align:.Center,gap:10.0 }) { mut v =>
                 v.on_click(.Disk(i))
-                symbol(mut v,"device",device(d),18.0,if active { BLUE } else { 0x47729f })
-                let name = ink(mut v,14.0,ui.FACE_MEDIUM,if active { BLUE } else { 0x31455e })
-                v.text_box("name",volume_name(d),.Fill,.Hug,name)
-                dot(mut v,storage_color(s,d))
+                symbol(mut v,"device",device(d),17.0,if active { BLUE } else { SLATE })
+                let name = ink(mut v,13.0,ui.FACE_MEDIUM,if active { BLUE } else { INK })
+                v.col("info",ui.Box { w:.Fill,gap:6.0 }) { mut v =>
+                    v.text_box("name",volume_name(d),.Fill,.Hug,name)
+                    if d.total > 0 {
+                        let free = std.num.min(d.free,d.total).to_f32()/d.total.to_f32()
+                        let tracks:[ui.GridTrack;2] = [.Fr(std.num.max(0.001,1.0-free)),.Fr(std.num.max(0.001,free))]
+                        v.grid("capacity",ui.Box { h:.Fixed(4.0) },tracks) { mut v =>
+                            v.rect("used",ui.Box { h:.Fixed(4.0),style:v.style(ui.Style { bg:.Some(rgb(0x517cbe)),radius:2.0 }) })
+                            v.rect("free",ui.Box { h:.Fixed(4.0),style:v.style(ui.Style { bg:.Some(rgb(0xd3dfed)),radius:2.0 }) })
+                        }
+                    } else { text(mut v,"state",storage_status(s,d),12.0,ui.FACE_REGULAR,SLATE) }
+                }
             }
         }
     }
@@ -141,7 +150,6 @@ fn storage_pair(mut v: ui.View<Msg>,s: State,i: u64,k: u64) {
         v.row("actions",ui.Box { align:.Center,gap:18.0 }) { mut v =>
             link(mut v,"open","Open in Finder",.Open(i,k+1))
             link(mut v,"compare","Compare",.PairCompare(i,k))
-            link(mut v,"change","Change destination…",.Change(i,k))
         }
     }
 }
