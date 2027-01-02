@@ -25,7 +25,7 @@ fn overview_title(s:State) -> str {
 fn overview_detail(s:State) -> str {
     if s.busy { return s.live.file.clone() }
     if s.jobs.is_empty() { return "Choose a source and its backup locations." }
-    if !s.preview { return "Scan to check your backup locations." }
+    if !s.preview { return "Choose Verify all files to check your backups without copying." }
     let r = s.report
     let parts:Vec<str> = []
     let offline:u64 = 0
@@ -34,7 +34,7 @@ fn overview_detail(s:State) -> str {
     }
     if offline > 0 { parts.push(if offline == 1 { "1 destination offline" } else { "$offline destinations offline" }) }
     if r.failed > 0 { parts.push(if r.failed == 1 { "1 copy failed" } else { "${r.failed} copies failed" }) }
-    if r.pending > 0 { parts.push("${r.pending} pending") }
+    if r.pending > 0 { parts.push("${r.pending} waiting to copy") }
     if parts.is_empty() {
         if r.warnings > 0 || r.incomplete { return "Review the latest scan for details." }
         if r.copied > 0 { parts.push(if r.copied == 1 { "1 copy added" } else { "${r.copied} copies added" }) }
@@ -63,7 +63,7 @@ fn run_details(mut v:ui.View<Msg>,s:State) {
         }
         caption(mut v,"type","$kind  ·  ${s.scanned}  ·  $time")
         let copied = if sync { "${r.copied} copied  ·  ${folder_ui_size(r.copied_bytes)} transferred" } else { "${r.files} source files" }
-        lines(mut v,"$copied  ·  ${verified_count(s)} verified  ·  ${r.pending} pending  ·  ${r.warnings} warnings",610.0,SLATE)
-        if r.reused > 0 { lines(mut v,"${r.reused} saved checksums reused. Run Scan for changes for fresh verification.",610.0,SLATE) }
+        lines(mut v,"$copied  ·  ${verified_count(s)} verified  ·  ${r.pending} waiting to copy  ·  ${r.warnings} warnings",610.0,SLATE)
+        if r.reused > 0 { lines(mut v,"This check used previous results. Choose Verify all files to read every file again.",610.0,SLATE) }
     }
 }

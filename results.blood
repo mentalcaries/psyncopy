@@ -122,7 +122,7 @@ fn outcome(s: State) -> str {
     if active == 0 { return "All folders paused" }
     if unchanged > 0 && unchanged+verified == active && !s.report.incomplete && s.report.warnings == 0 && s.report.pending == 0 {
         if active < s.jobs.len() { return "Active folders up to date · Some paused" }
-        return "Incremental scan complete"
+        return "Quick check complete"
     }
     if verified == active && !s.report.incomplete && s.report.warnings == 0 && s.report.pending == 0 {
         if active < s.jobs.len() { return "Active folders verified · Some paused" }
@@ -132,7 +132,7 @@ fn outcome(s: State) -> str {
     if s.report.failed > 0 { return "Backup incomplete · Copy failed" }
     if s.report.incomplete { return "Verification incomplete" }
     if s.report.warnings > 0 { return "Differences need review" }
-    if s.report.pending > 0 { return "Scan complete · Copies pending" }
+    if s.report.pending > 0 { return "Check complete · Files waiting to copy" }
     if s.report.files == 0 { return "No files to verify" }
     "Some folders could not be verified"
 }

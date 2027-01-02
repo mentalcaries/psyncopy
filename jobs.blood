@@ -60,12 +60,12 @@ fn wizard(mut v: ui.View<Msg>,s: State) {
             for i in 1..s.draft.len() { folder_row(mut v,s.draft[i],i,true) }
             action(mut v,"add",if s.draft.len()==1 { "Add destination…" } else { "Add another destination…" },"plus",s.draft.len()==1,.Pick(s.draft.len()))
         } else if s.step == 2 {
-            blue_switch(mut v,"launch","Sync on launch",!s.manual,.Manual)
-            caption(mut v,"mode",if s.manual { "On launch, only compare files. Use Sync now to copy missing files." } else { "PSync will check this folder and copy missing files each time you open the app." })
+            blue_switch(mut v,"launch","Copy missing files at startup",!s.manual,.Manual)
+            caption(mut v,"mode",if s.startup == MANUAL { "Startup is off in Settings. This preference applies when startup checks are enabled." } else if s.manual { "Use Sync now to copy missing files." } else { "After approval, PSync copies missing files when you open the app." })
             caption(mut v,"protect","Existing files are never replaced. Differences appear in Activity.")
         } else {
             for i in 0..s.draft.len() { folder_row(mut v,s.draft[i],i,false) }
-            caption(mut v,"mode",if s.manual { "After approval: copy manually." } else { "After approval: copy missing files on launch." })
+            caption(mut v,"mode",if s.manual || s.startup == MANUAL { "After approval: use Sync now to copy missing files." } else { "After approval: copy missing files at startup." })
         }
         ui.kit.divider_h(mut v,"line",.Light)
         v.row("hint",ui.Box { gap:8.0,align:.Center }) { mut v =>
@@ -94,28 +94,26 @@ fn manage(mut v: ui.View<Msg>,s: State) {
 }
 
 fn settings(mut v: ui.View<Msg>,s: State) {
-    text(mut v,"launch","Copy missing files on launch",17.0,ui.FACE_SEMIBOLD,INK)
-    caption(mut v,"hint","Active folders scan at launch. Only approved folders with sync enabled copy automatically.")
+    startup_options(mut v,s)
+    text(mut v,"launch","Copy missing files at startup",17.0,ui.FACE_SEMIBOLD,INK)
+    caption(mut v,"hint",if s.startup == MANUAL { "Automatic copying is off. Your folder choices are saved." } else { "Only approved folders that aren’t paused can copy automatically." })
     let style = panel(mut v,WHITE,LINE,18.0)
-    v.col("config",ui.Box { style,gap:12.0 }) { mut v =>
+    if s.startup != MANUAL { v.col("config",ui.Box { style,gap:12.0 }) { mut v =>
         if s.jobs.is_empty() { link(mut v,"new","Add a folder",.Page(1)) }
         for i in 0..s.jobs.len() {
             let j = s.jobs[i]
             blue_switch(mut v,"auto$i",job_name(j),!(j.manual ?? false),.Toggle(i))
         }
-    }
-    caption(mut v,"stop","Quitting stops all activity. PSync does not install a background service.")
-    blue_switch(mut v,"incremental","Use incremental scans on launch",s.incremental,.Incremental)
-    lines(mut v,"Reuse recent checksums for unchanged files for up to 24 hours. Scan for changes always verifies file contents.",610.0,SLATE)
+    } }
     blue_switch(mut v,"notify","Notify me when scans and backups finish",s.notifications,.Notify)
-    caption(mut v,"version","PSync 0.3.5    ·    ⌘N  Add folder      ⌘R  Scan      ⌘,  Settings      ⌘Q  Quit")
+    caption(mut v,"version","PSync 0.3.6    ·    ⌘N  Add folder      ⌘R  Verify all files      ⌘,  Settings      ⌘Q  Quit")
 }
 
 fn activity(mut v: ui.View<Msg>,s: State) {
     let duplicates = s.page == 3
     let rows = if duplicates { s.report.duplicates } else { s.report.details }
     if duplicates {
-        caption(mut v,"help",if s.report.reused > 0 { "Possible duplicates based on saved checksums. Run a full scan to confirm." } else { "Identical content in source folders. Expected backup copies are excluded. No files are removed." })
+        caption(mut v,"help",if s.report.reused > 0 { "Possible duplicates based on previous checks. Choose Verify all files to confirm." } else { "Files with matching contents in source folders. Backup copies are excluded. No files are removed." })
     } else if s.preview {
         run_details(mut v,s)
     }

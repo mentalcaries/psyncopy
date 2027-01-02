@@ -74,7 +74,7 @@ fn folder_toolbar(mut v:ui.View<Msg>,s:State) {
         pad:ui.Insets.all(4.0),radius:20.0,shadow_alpha:0.09,shadow_dy:2.0,shadow_blur:7.0
     })
     v.row("tools",ui.Box { w:.Hug,style:glass,gap:8.0,align:.Center }) { mut v =>
-        if !s.jobs.is_empty() { icon_button(mut v,"scan","arrow.clockwise","Scan for changes",.Preview) }
+        if !s.jobs.is_empty() { icon_button(mut v,"scan","arrow.clockwise","Verify all files",.Preview) }
         icon_button(mut v,"add","plus","Add folder",.Page(1))
     }
     if !s.jobs.is_empty() {
@@ -257,14 +257,15 @@ fn job_list(mut v: ui.View<Msg>,s: State) {
                     symbol(mut v,"folder","folder.fill",28.0,0x329cf4)
                     v.col("data",ui.Box { gap:3.0 }) { mut v =>
                         v.text_box("name",title,.Fill,.Hug,ink(mut v,14.0,ui.FACE_SEMIBOLD,INK))
-                        caption(mut v,"count",if !j.approved { "Preview only" } else if !complete { "—" } else if files == 1 { "1 file" } else { "${files} files" })
+                        let previous = if !s.preview && j.approved && j.targets.len() == 1 { last_verified(s,i,0) } else { "" }
+                        caption(mut v,"count",if !j.approved { "Preview only" } else if !previous.is_empty() { "Last verified $previous" } else if !complete { "—" } else if files == 1 { "1 file" } else { "${files} files" })
                     }
                 }
                 v.text_box("dest",names(j),.Fill,.Hug,ink(mut v,13.0,ui.FACE_REGULAR,SLATE))
                 v.row("state",ui.Box { w:.Fixed(136.0),align:.Center,gap:6.0 }) { mut v =>
                     v.on_click(.Compare(i))
                     symbol(mut v,"mark",if color == GREEN { "checkmark.circle" } else if color == AMBER { "exclamationmark.triangle" } else { "clock" },16.0,color)
-                    text(mut v,"status",status,13.0,ui.FACE_MEDIUM,color)
+                    text(mut v,"status",status_label(status),13.0,ui.FACE_MEDIUM,color)
                 }
                 v.row("action",ui.Box { w:.Fixed(100.0),align:.Center }) { mut v =>
                     v.space()
@@ -329,14 +330,14 @@ fn draw(_id: u64,s: State,mut v: ui.View<Msg>) {
                     }
                 }
                 else if s.page == 10 {
-                    if !s.jobs.is_empty() { action(mut v,"scan","Scan for changes","arrow.clockwise",false,.Preview) }
+                    if !s.jobs.is_empty() { action(mut v,"scan","Verify all files","arrow.clockwise",false,.Preview) }
                 }
                 else if s.page == 1 { action(mut v,"cancel","Cancel","",false,.Clear) }
                 else if s.page == 4 { folder_toolbar(mut v,s) }
                 else if s.page == 2 { action(mut v,"history","History","clock.arrow.circlepath",false,.Page(7)) }
                 else if s.page == 6 { action(mut v,"return","Synced Folders","chevron.left",false,.Page(4)) }
                 else if !s.jobs.is_empty() && s.page < 4 {
-                    action(mut v,"scan","Scan for changes","arrow.clockwise",false,.Preview)
+                    action(mut v,"scan","Verify all files","arrow.clockwise",false,.Preview)
                     if approved(s) { action(mut v,"sync","Sync now","arrow.left.arrow.right",true,.Sync) }
                 }
             }

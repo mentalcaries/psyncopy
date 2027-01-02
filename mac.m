@@ -1168,17 +1168,7 @@ void ps_index_end(int complete) {
     inventory_state.dir=-1;
 }
 
-// Return 2 for a historical digest. A hit is never evidence of fresh verification.
-int ps_index_hash(const char *p,size_t n,const char *root,size_t rn,
-                  unsigned char *out,size_t cap,int fresh) {
-    if (inventory_state.dir<0) return ps_hash(p,n,out,cap);
-    char path[PATH_MAX];
-    if (cap<32 || !pathbuf(path,p,n) || rn!=64 || child_wait_active()) return 0;
-    int fd=open(path,O_RDONLY|O_NONBLOCK|O_NOFOLLOW_ANY);
-    if (fd<0) return 0;
-    struct stat st;
-    if (fstat(fd,&st) || !S_ISREG(st.st_mode)) { close(fd); return 0; }
-    IndexRow row;
+static void index_key(IndexRow *row,const char *path,size_t n,const char *root,struct stat st) {
     CC_SHA256_CTX ctx;
     CC_SHA256_Init(&ctx);
     CC_SHA256_Update(&ctx,root,64);
@@ -1188,16 +1178,35 @@ int ps_index_hash(const char *p,size_t n,const char *root,size_t rn,
         st.st_mtimespec.tv_sec,st.st_mtimespec.tv_nsec,
         st.st_ctimespec.tv_sec,st.st_ctimespec.tv_nsec};
     CC_SHA256_Update(&ctx,fields,sizeof fields);
-    CC_SHA256_Final(row.key,&ctx);
+    CC_SHA256_Final(row->key,&ctx);
+}
+
+// Return 2 for a historical digest. A hit is never evidence of fresh verification.
+int ps_index_hash(const char *p,size_t n,const char *root,size_t rn,
+                  unsigned char *out,size_t cap,int fresh) {
+    if (inventory_state.dir<0) return ps_hash(p,n,out,cap);
+    char path[PATH_MAX];
+    if (cap<32 || !pathbuf(path,p,n) || rn!=64 || child_wait_active()) return 0;
+    struct stat st;
+    IndexRow row;
     IndexRow *prior=NULL;
-    if (!fresh && inventory_state.old && st.st_ino && st.st_birthtimespec.tv_sec)
+    // Avoid an extra SMB open/close on cache hits. Any unsupported no-follow
+    // lookup or cache miss falls through to a full read with an fd-bound key.
+    if (!fresh && inventory_state.old && !fstatat(AT_FDCWD,path,&st,AT_SYMLINK_NOFOLLOW_ANY) &&
+        S_ISREG(st.st_mode) && st.st_ino && st.st_birthtimespec.tv_sec) {
+        index_key(&row,path,n,root,st);
         prior=bsearch(&row,inventory_state.old,inventory_state.head.count,sizeof row,compare_index);
-    if (prior) memcpy(row.hash,prior->hash,32);
-    else if (digest(fd,-1,row.hash,fresh?PS_PHASE_VERIFY:PS_PHASE_SCAN,path,n,0)!=1) {
-        close(fd);
-        return 0;
     }
-    close(fd);
+    if (prior) memcpy(row.hash,prior->hash,32);
+    else {
+        int fd=open(path,O_RDONLY|O_NONBLOCK|O_NOFOLLOW_ANY);
+        if (fd<0) return 0;
+        if (fstat(fd,&st) || !S_ISREG(st.st_mode)) { close(fd); return 0; }
+        index_key(&row,path,n,root,st);
+        int ok=digest(fd,-1,row.hash,fresh?PS_PHASE_VERIFY:PS_PHASE_SCAN,path,n,0);
+        close(fd);
+        if (ok!=1) return 0;
+    }
     memcpy(out,row.hash,32);
     if (inventory_state.used==inventory_state.capacity && inventory_state.used<1000000) {
         size_t count=inventory_state.capacity?MIN(1000000,inventory_state.capacity*2):256;

@@ -157,10 +157,10 @@ fn comparison(mut v: ui.View<Msg>, s: State) {
         v.row("stats", ui.Box { gap:8.0 }) { mut v =>
             cmp_stat(mut v,"verified","Verified",d.verified,GREEN)
             cmp_stat(mut v,"copied","Copied",d.copied,BLUE)
-            cmp_stat(mut v,"pending","Missing",d.pending,BLUE)
-            cmp_stat(mut v,"different","Different",d.different,AMBER)
+            cmp_stat(mut v,"pending","Waiting",d.pending,BLUE)
+            cmp_stat(mut v,"different","Mismatches",d.different,AMBER)
             cmp_stat(mut v,"failed","Failed",d.failed,if d.failed > 0 { CMP_RED } else { SLATE })
-            cmp_stat(mut v,"extras","Destination only",d.extras,SLATE)
+            cmp_stat(mut v,"extras","Only in backup",d.extras,SLATE)
         }
     }
     let rows = d.rows
@@ -170,11 +170,11 @@ fn comparison(mut v: ui.View<Msg>, s: State) {
     for group in 0..2u64 {
         v.row("filters$group", ui.Box { align:.Center, gap:8.0 }) { mut v =>
             for i in (group*4)..std.num.min(group*4+4,CMP_FILTERS.len()) {
-                cmp_chip(mut v,"filter$i","${CMP_FILTERS[i]}  ${selection.counts[i]}",i == active,.Filter(i))
+                cmp_chip(mut v,"filter$i","${status_label(CMP_FILTERS[i])}  ${selection.counts[i]}",i == active,.Filter(i))
             }
         }
     }
-    caption(mut v,"filterhelp",if active == 6 || d.cached > 0 { "Unchanged uses saved checksums. Choose Check to verify file contents again." } else { "Relative paths inside the source and destination. Existing files are never replaced." })
+    caption(mut v,"filterhelp",if active == 6 || d.cached > 0 { "Unchanged files matched in a previous check. Choose Check to read them again." } else { "Relative paths inside the source and backup. Existing files are never replaced." })
     if rows.is_empty() {
         caption(mut v,"empty","No files have been compared at this destination yet.")
         return
@@ -207,7 +207,7 @@ fn comparison(mut v: ui.View<Msg>, s: State) {
                 }
                 v.row("state", ui.Box { w:.Fixed(170.0), align:.Center, gap:7.0 }) { mut v =>
                     symbol(mut v,"mark",cmp_icon(k),16.0,color)
-                    text(mut v,"status",r.status,13.0,ui.FACE_MEDIUM,color)
+                    text(mut v,"status",status_label(r.status),13.0,ui.FACE_MEDIUM,color)
                 }
             }
         }
@@ -276,7 +276,7 @@ fn history_view(mut v: ui.View<Msg>, s: State) {
                 v.row("top", ui.Box { align:.Center, gap:8.0 }) { mut v =>
                     symbol(mut v,"mark","clock",16.0,color)
                     text(mut v,"stamp",r.stamp,13.0,ui.FACE_SEMIBOLD,INK)
-                    text(mut v,"status",r.status,13.0,ui.FACE_MEDIUM,color)
+                    text(mut v,"status",status_label(r.status),13.0,ui.FACE_MEDIUM,color)
                     v.space()
                     if r.previous.is_none() {
                         text(mut v,"mode",if r.sync { "Sync" } else { "Scan" },12.0,ui.FACE_MEDIUM,if r.sync { BLUE } else { SLATE })

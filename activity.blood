@@ -134,7 +134,7 @@ fn file_entry(mut v:ui.View<Msg>,row:ActivityItem,n:u64) {
         v.text_box("size",size,.Fixed(85.0),.Hug,ink(mut v,13.0,ui.FACE_REGULAR,SLATE))
         v.row("state",ui.Box { w:.Fixed(149.0),gap:6.0,align:.Center }) { mut v =>
             symbol(mut v,"mark",mark,17.0,color)
-            text(mut v,"status",status,13.0,ui.FACE_MEDIUM,color)
+            text(mut v,"status",status_label(status),13.0,ui.FACE_MEDIUM,color)
         }
         if good || status == "Copied" || status == "Unchanged" || status == "Different" || status == "Destination only" || status == "Review partial" {
             icon_button(mut v,"reveal","folder","Reveal ${row.rel} in Finder",.Reveal(row.job,row.target,row.rel.clone()))

@@ -210,7 +210,7 @@ fn storage_previous(mut v: ui.View<Msg>,s: State,d: Volume) {
                 v.col("past$n",ui.Box { gap:6.0 }) { mut v =>
                     ui.kit.divider_h(mut v,"line",.Light)
                     v.row("heading",ui.Box { align:.Center }) { mut v =>
-                        caption(mut v,"stamp","${r.status}  ·  ${r.stamp}")
+                        caption(mut v,"stamp","${status_label(r.status)}  ·  ${r.stamp}")
                         v.space()
                         link(mut v,"open","Open previous in Finder",.Past(n))
                     }

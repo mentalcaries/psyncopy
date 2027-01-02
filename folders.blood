@@ -46,7 +46,7 @@ fn folder_ui_badge(mut v: ui.View<Msg>, status: str, age: str) {
     let color = if status == "Verified" { GREEN } else if icon == "exclamationmark.circle" { AMBER } else { SLATE }
     v.row("badge",ui.Box { w:.Fixed(158.0),align:.Center,gap:7.0 }) { mut v =>
         symbol(mut v,"mark",icon,14.0,color)
-        text(mut v,"label",status,13.0,ui.FACE_MEDIUM,color)
+        text(mut v,"label",status_label(status),13.0,ui.FACE_MEDIUM,color)
         if !age.is_empty() { text(mut v,"age",age,12.0,ui.FACE_REGULAR,SLATE) }
     }
 }
@@ -54,7 +54,7 @@ fn folder_ui_badge(mut v: ui.View<Msg>, status: str, age: str) {
 fn folder_ui_detail(copied: u64, extras: u64) -> str {
     let parts: Vec<str> = []
     if copied > 0 { parts.push("${copied} copied") }
-    if extras > 0 { parts.push("${extras} destination only") }
+    if extras > 0 { parts.push("${extras} only in backup") }
     std.text.join(parts,"  ·  ")
 }
 
@@ -98,13 +98,13 @@ fn folder_ui_target_status(s: State, i: u64, k: u64) -> FolderUiStatus {
     if d.different > 0 {
         return FolderUiStatus {
             drive:"externaldrive.fill",drive_color:BLUE,mark:"exclamationmark.triangle"
-            label:"${d.different} different",color:AMBER,detail
+            label:"${d.different} mismatched",color:AMBER,detail
         }
     }
     if d.pending > 0 {
         return FolderUiStatus {
             drive:"externaldrive.fill",drive_color:BLUE,mark:"arrow.down.circle"
-            label:"${d.pending} missing",color:BLUE,detail
+            label:"${d.pending} waiting to copy",color:BLUE,detail
         }
     }
     if x.files == 0 {
@@ -248,7 +248,8 @@ fn folder_ui_details(mut v: ui.View<Msg>, s: State, i: u64) {
             folder_ui_location(mut v,s,i,k+1)
         }
         v.row("actions",ui.Box { align:.Center,gap:22.0,pad:ui.Insets { top:10.0 } }) { mut v =>
-            blue_switch(mut v,"launch","Sync on launch",on,.Toggle(i))
+            if s.startup == MANUAL { caption(mut v,"launch","Startup off") }
+            else { blue_switch(mut v,"launch","Sync at startup",on,.Toggle(i)) }
             v.space()
             link(mut v,"openall",if j.targets.len() == 1 { "Open Both" } else { "Open All" },.OpenAll(i))
             link(mut v,"compare","Compare",.Compare(i))
