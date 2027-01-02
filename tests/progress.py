@@ -36,9 +36,12 @@ def run(home, remote):
     for name in ("first.raw", "second.raw"):
         (home / "source" / name).write_bytes(os.urandom(size))
     parent, child = socket.socketpair(type=socket.SOCK_DGRAM)
+    # Keep the short burst from empty local targets while Python parses samples.
+    parent.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 256 * 1024)
     parent.settimeout(15)
     plan = None
     samples = []
+    roots = set()
     with parent, child, (config / "window.lock").open("w") as lock:
         worker = subprocess.Popen(["dist/PSync.app/Contents/MacOS/PSync", "--worker",
                                    "2", str(os.getpid()), expected], stdin=lock, stdout=child,
@@ -48,6 +51,12 @@ def run(home, remote):
                 packet, ancillary, _, _ = parent.recvmsg(4096, socket.CMSG_SPACE(4))
                 _, _, _, length, total, pos, completed, done, failed, phase = struct.unpack_from(
                     "=IHH6Qi", packet)
+                folder, target = struct.unpack_from("=2Q", packet, struct.calcsize("=IHH6QiI5Q"))
+                if phase == 0:
+                    assert folder == 1 and target <= 2
+                    roots.add(target)
+                else:
+                    assert folder == target == 0
                 if ancillary:
                     fd = array.array("i", ancillary[0][2])[0]
                     plan = os.fdopen(fd, "rb")
@@ -61,6 +70,7 @@ def run(home, remote):
                     assert os.pread(plan.fileno(), 4, length) == b"\x01" * 4
                     break
             assert worker.wait(timeout=15) == 0
+            assert roots == {0, 1, 2}, roots
             assert samples[-1] == (4 * size, 2)
             assert all(a[0] <= b[0] for a, b in zip(samples, samples[1:]))
             assert any(0 < d < 4 * size and p == 1 for d, p in samples)

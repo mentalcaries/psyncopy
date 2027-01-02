@@ -199,7 +199,7 @@ size_t ps_rename(const char *name,size_t n,char *out,size_t cap) {
 
 #define PS_MSG_MAGIC    0x50535933u
 #define PS_CTL_MAGIC    0x50534333u
-#define PS_MSG_VERSION  1
+#define PS_MSG_VERSION  2
 #define PS_EXIT_CANCELLED 8
 
 enum { PS_PHASE_SCAN=0, PS_PHASE_COPY=1, PS_PHASE_VERIFY=2 };
@@ -216,6 +216,7 @@ typedef struct {
     uint32_t nlen;
     uint64_t done,total;
     uint64_t files_done,files_total,ordinal;
+    uint64_t folder,target;
     char path[PATH_MAX];
 } ps_pmsg;
 
@@ -242,6 +243,7 @@ static int child_fd=-1;
 static pid_t child_parent=0;
 static int child_paused=0,child_cancel=0,child_chan_dead=0;
 static int child_phase=-1;
+static uint64_t check_folder,check_target;
 enum { PS_CHECK_PREFIX=1, PS_RESUMING=2 };
 static uint16_t child_transfer=0;
 static char child_path[PATH_MAX];
@@ -316,6 +318,10 @@ static void child_send(void) {
     m.magic=PS_MSG_MAGIC;
     m.version=PS_MSG_VERSION;
     m.phase=child_phase;
+    if (child_phase==PS_PHASE_SCAN) {
+        m.folder=check_folder;
+        m.target=check_target;
+    }
     m.flags=child_phase==PS_PHASE_COPY ? child_transfer : 0;
     if (child_phase==PS_PHASE_COPY && child_transfer!=PS_CHECK_PREFIX)
         task_high=MAX(task_high,MIN(child_done,task_size));
@@ -406,6 +412,15 @@ static void child_reset_stream(int phase) {
     child_files_total=0;
 }
 
+// Include the root in every scan sample: intermediate datagrams can be dropped.
+void ps_checking(uint64_t folder,uint64_t target) {
+    if (child_fd<0) return;
+    check_folder=folder;
+    check_target=target;
+    child_reset_stream(PS_PHASE_SCAN);
+    child_send();
+}
+
 static void child_report(int phase,const char *path,size_t plen,
                          uint64_t done,uint64_t total,int force) {
     if (child_fd<0) return;
@@ -464,6 +479,8 @@ void ps_progress(int phase,const char *path,size_t n,uint64_t done,uint64_t tota
         if (phase!=child_phase) child_reset_stream(phase);
         child_files_done=done;
         child_files_total=total;
+        // A completed file is no longer current during metadata-only checks.
+        if (phase==PS_PHASE_SCAN) child_path_len=0;
         child_send();
         return;
     }
@@ -768,6 +785,7 @@ static size_t format_sample(char *out,size_t cap,uint64_t now) {
             if (secs<86400) format_eta(eta,sizeof eta,secs);
         }
         NSDictionary *data=@{@"phase":@(m->phase),@"flags":@(m->flags),
+            @"folder":@(m->folder),@"target":@(m->target),@"checked":@(m->files_done),
             @"length":@(plan_fd<0?0:m->plan_len),@"planned":@(m->planned),
             @"done":@(m->logical),@"position":@(m->position),@"completed":@(m->completed),
             @"failed":@(m->failed),@"stalled":stalled ? @YES : @NO,

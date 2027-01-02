@@ -279,8 +279,9 @@ fn history_view(mut v: ui.View<Msg>, s: State) {
                     text(mut v,"status",status_label(r.status),13.0,ui.FACE_MEDIUM,color)
                     v.space()
                     if r.previous.is_none() {
-                        text(mut v,"mode",if r.sync { "Sync" } else { "Scan" },12.0,ui.FACE_MEDIUM,if r.sync { BLUE } else { SLATE })
-                        caption(mut v,"duration","${r.duration}s")
+                        if r.copied > 0 { text(mut v,"mode","Backup",12.0,ui.FACE_MEDIUM,BLUE) }
+                        else if !r.sync || r.status == "Verified" || r.status == "Unchanged" { caption(mut v,"mode","Check") }
+                        if r.duration > 0 { caption(mut v,"duration","${r.duration}s") }
                     }
                 }
                 if r.previous_source is .Some(before) {
@@ -294,12 +295,12 @@ fn history_view(mut v: ui.View<Msg>, s: State) {
                 if !r.destination.is_empty() {
                     v.col("destination",ui.Box {}) { mut v => lines(mut v,"Destination   ${r.destination}",620.0,SLATE) }
                 }
-                if r.previous.is_none() {
+                if r.previous.is_none() && (r.files > 0 || r.verified > 0 || r.copied > 0 || r.warnings > 0) {
                   v.row("counts", ui.Box { gap:16.0, align:.Center }) { mut v =>
-                    caption(mut v,"files","${r.files} files")
-                    caption(mut v,"verified","${r.verified} verified")
-                    caption(mut v,"copied","${r.copied} copied")
-                    text(mut v,"warnings","${r.warnings} warnings",13.0,ui.FACE_MEDIUM,if r.warnings > 0 { AMBER } else { SLATE })
+                    if r.files > 0 && r.files != r.verified { caption(mut v,"files",if r.files == 1 { "1 file" } else { "${r.files} files" }) }
+                    if r.verified > 0 { caption(mut v,"verified",if r.verified == 1 { "1 file verified" } else { "${r.verified} files verified" }) }
+                    if r.copied > 0 { caption(mut v,"copied","${r.copied} copied") }
+                    if r.warnings > 0 { text(mut v,"warnings",if r.warnings == 1 { "1 warning" } else { "${r.warnings} warnings" },13.0,ui.FACE_MEDIUM,AMBER) }
                   }
                 }
             }

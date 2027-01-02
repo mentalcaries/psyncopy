@@ -1,0 +1,69 @@
+namespace psync
+
+test "offline destination does not hide an independent incomplete check" {
+    let s = verified_overview_fixture()
+    s.jobs.push(s.jobs[0].clone())
+    s.report.summaries[0].destinations[0].online = false
+    s.report.summaries.push(Summary { destinations:[Destination { online:true }] })
+    s.report.incomplete = true
+    s.completion = outcome(s)
+    assert s.completion.contains("incomplete")
+    assert completion_notice(s).contains("offline")
+    assert completion_notice(s).contains("incomplete")
+}
+
+test "automatic check reports freshly verified files without a copy" {
+    let s = verified_overview_fixture()
+    s.mode = 1
+    assert outcome(s) == "All files in sync"
+    assert activity_kind(s) == "Automatic check"
+    assert activity_counts(s) == "12 files verified"
+}
+
+test "automatic check distinguishes cached matches from fresh verification" {
+    let s = verified_overview_fixture()
+    s.mode = 1
+    s.report.matches = 0
+    s.report.reused = 24
+    s.report.summaries[0].destinations[0].verified = 0
+    s.report.summaries[0].destinations[0].cached = 12
+    assert outcome(s) == "No changes detected"
+    assert activity_counts(s) == "12 unchanged"
+}
+
+test "automatic backup shows copied and verified counts without zero bytes" {
+    let s = verified_overview_fixture()
+    s.mode = 1
+    s.report.matches = 10
+    s.report.copied = 2
+    s.report.summaries[0].destinations[0].copied = 2
+    assert outcome(s) == "Backup complete · All copies verified"
+    assert activity_kind(s) == "Backup"
+    let counts = activity_counts(s).split("·")
+    assert counts.len() == 2
+    assert counts[0].trim() == "2 copied"
+    assert counts[1].trim() == "12 files verified"
+    s.report.copied_bytes = 4096
+    assert activity_counts(s).contains("transferred")
+}
+
+test "partial failed and offline activity never reports success" {
+    for status in ["Partial","Failed","Offline"] {
+        let s = verified_overview_fixture()
+        s.mode = 1
+        if status == "Partial" {
+            s.jobs[0].targets.push(Root { path:"/Other",id:"other" })
+            s.report.summaries[0].destinations.push(Destination { online:true })
+        } else if status == "Failed" {
+            s.report.failed = 1
+            s.report.summaries[0].destinations[0].failed = 1
+        } else {
+            s.report.summaries[0].destinations[0].online = false
+        }
+        assert summary_status(s,0) == status
+        let result = outcome(s)
+        if status == "Partial" { assert result == "Some folders could not be verified" }
+        else if status == "Failed" { assert result == "Backup incomplete · Copy failed" }
+        else { assert result == "Backup location offline" }
+    }
+}

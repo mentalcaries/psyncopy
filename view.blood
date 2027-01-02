@@ -227,6 +227,7 @@ fn names(j: Job) -> str {
 
 fn job_list(mut v: ui.View<Msg>,s: State) {
     if s.jobs.is_empty() { return }
+    let checking = s.busy && checking_folders(s.live)
     let table = panel(mut v,WHITE,LINE,0.0)
     let label = ink(mut v,12.0,ui.FACE_MEDIUM,SLATE)
     v.col("table",ui.Box { style:table }) { mut v =>
@@ -234,7 +235,7 @@ fn job_list(mut v: ui.View<Msg>,s: State) {
         v.row("head",ui.Box { style:head,align:.Center,gap:12.0 }) { mut v =>
             v.text_box("source","Source folder",.Fill,.Hug,label)
             v.text_box("dest","Destinations",.Fill,.Hug,label)
-            v.text_box("state","Last scan",.Fixed(136.0),.Hug,label)
+            v.text_box("state",if checking { "Status" } else { "Last scan" },.Fixed(136.0),.Hug,label)
             v.rect("pad",ui.Box { w:.Fixed(100.0) })
         }
         for i in 0..s.jobs.len() {
@@ -242,11 +243,12 @@ fn job_list(mut v: ui.View<Msg>,s: State) {
             let files = if i < s.report.summaries.len() { s.report.summaries[i].files } else { 0 }
             let complete = i < s.report.summaries.len() && s.report.summaries[i].complete
             let title = job_name(j)
-            let status = summary_status(s,i)
+            let status = if checking { check_status(s,i) } else { summary_status(s,i) }
             let color = match status {
                 "Verified" => GREEN
                 "Not checked" | "Paused" | "Empty" | "Offline" | "Unchanged" => SLATE
-                "Pending" => BLUE
+                "Pending" | "Checking…" => BLUE
+                "Checked" | "Waiting" | "Stopping…" => SLATE
                 "Failed" => 0xb52623
                 _ => AMBER
             }
@@ -258,13 +260,15 @@ fn job_list(mut v: ui.View<Msg>,s: State) {
                     v.col("data",ui.Box { gap:3.0 }) { mut v =>
                         v.text_box("name",title,.Fill,.Hug,ink(mut v,14.0,ui.FACE_SEMIBOLD,INK))
                         let previous = if !s.preview && j.approved && j.targets.len() == 1 { last_verified(s,i,0) } else { "" }
-                        caption(mut v,"count",if !j.approved { "Preview only" } else if !previous.is_empty() { "Last verified $previous" } else if !complete { "—" } else if files == 1 { "1 file" } else { "${files} files" })
+                        if !checking || !j.approved {
+                            caption(mut v,"count",if !j.approved { "Preview only" } else if !previous.is_empty() { "Last verified $previous" } else if !complete { "—" } else if files == 1 { "1 file" } else { "${files} files" })
+                        }
                     }
                 }
                 v.text_box("dest",names(j),.Fill,.Hug,ink(mut v,13.0,ui.FACE_REGULAR,SLATE))
                 v.row("state",ui.Box { w:.Fixed(136.0),align:.Center,gap:6.0 }) { mut v =>
                     v.on_click(.Compare(i))
-                    symbol(mut v,"mark",if color == GREEN { "checkmark.circle" } else if color == AMBER { "exclamationmark.triangle" } else { "clock" },16.0,color)
+                    symbol(mut v,"mark",if color == GREEN || status == "Checked" { "checkmark.circle" } else if status == "Checking…" { "arrow.triangle.2.circlepath" } else if color == AMBER { "exclamationmark.triangle" } else { "clock" },16.0,color)
                     text(mut v,"status",status_label(status),13.0,ui.FACE_MEDIUM,color)
                 }
                 v.row("action",ui.Box { w:.Fixed(100.0),align:.Center }) { mut v =>
@@ -280,11 +284,11 @@ fn job_list(mut v: ui.View<Msg>,s: State) {
 fn overview(mut v: ui.View<Msg>,s: State) {
     banner(mut v,s)
     storage(mut v,s)
-    if !s.busy {
+    if !s.busy || checking_folders(s.live) {
         v.row("jobs",ui.Box { align:.Center }) { mut v =>
             text(mut v,"title","Synced Folders",17.0,ui.FACE_SEMIBOLD,INK)
             v.space()
-            link(mut v,"add","+  Add folder",.Page(1))
+            if !s.busy { link(mut v,"add","+  Add folder",.Page(1)) }
         }
     }
     job_list(mut v,s)

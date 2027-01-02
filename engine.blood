@@ -22,6 +22,7 @@ extern service Mac {
     fn volume(path: [u8], mut text: [u8], mut total: u64, mut free: u64, mut kind: i32) -> u64 = "ps_volume"
     fn copy(src: [u8], root: [u8], rel: [u8], expected: [u8], sid: [u8], did: [u8]) -> i32 = "ps_copy"
     fn progress(phase: i32, path: [u8], done: u64, total: u64) = "ps_progress"
+    fn checking(folder:u64,target:u64) = "ps_checking"
     fn publish(plan:[u8],bytes:u64,count:u64) = "ps_publish"
     fn transfer(index:u64,size:u64) = "ps_transfer"
     fn delivered(ok:i32) = "ps_delivered"
@@ -444,6 +445,7 @@ fn run_jobs(jobs: Vec<Job>, mode: u64) -> Report needs { Mac, std.sys.Fs } {
             continue
         }
         let write = (mode == 1 && !(j.manual ?? false)) || mode == 2 || mode == i+3
+        Mac.checking(i+1,0)
         let src = inventory(j.source,mut r)
         if !src.valid {
             if src.cancelled || Mac.cancelled() != 0 { aborted = true }
@@ -482,6 +484,7 @@ fn run_jobs(jobs: Vec<Job>, mode: u64) -> Report needs { Mac, std.sys.Fs } {
                 dests.push(Destination { complete: false })
                 continue
             }
+            Mac.checking(i+1,dests.len()+1)
             if write && j.approved && Mac.cleanup(dest.path,j.source.id,dest.id,"") > 0 {
                 r.details.push("Removed cancelled temporary copies   ·   ${dest.path}")
             }

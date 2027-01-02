@@ -52,11 +52,18 @@ old folder only if its identity still matches.
 
 ## Reading results
 
+During checks, Overview names the active folder and shows its position among
+unpaused folders. **Show details** reveals the current location, available
+filename, file count for that location and elapsed time. Transfer progress
+appears when copying starts.
+
 The Overview summary shows the latest result and its age. Choose **Details**
 or **Review** for the full timestamp, duration, counts and activity.
 
-**Scan complete** means a read-only comparison ran. **Backup complete** means
-a sync ran and the active folders passed verification. **Verified** requires
+**All files in sync** means a fresh check matched every expected copy without
+copying anything. **Backup complete** requires at least one file copied.
+**No changes detected** uses previous results. Activity and History omit zero
+counts. **Verified** requires
 SHA-256 matches for all expected files in a nonempty source. Extra files on
 the destination are preserved. Check **Activity** for the latest details and
 **History** for earlier per-destination results. The time shown for a run
