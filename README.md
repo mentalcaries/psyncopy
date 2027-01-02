@@ -1,4 +1,4 @@
-# PSync 0.3.4 — development preview
+# PSync 0.3.5 — development preview
 
 PSync checks all selected folders before copying. The percentage tracks logical
 bytes across missing files and destinations, counting a resumed prefix once.
@@ -25,7 +25,7 @@ volume identity, streaming CommonCrypto SHA-256 and exclusive file creation.
    are excluded from duplicate detection.
 3. **Approve & run** approves only the selected folder. PSync rescans and
    fills missing paths now and, optionally, on subsequent launches. Different bytes at an
-   existing path trigger a warning. Nothing is automatically replaced or deleted.
+   existing path trigger a warning. User files are never automatically replaced or deleted.
 4. **Scan for changes** compares without copying. **Sync now** on Overview
    copies missing files for all active approved folders, including manual ones.
    **Retry sync** keeps the original run’s scope. The individual sync button on **Synced Folders**
@@ -68,25 +68,40 @@ warnings. macOS notification settings can suppress alerts.
 
 ## Interrupted copies and incremental scans
 
-Retry a stopped sync with **Sync Now**. For files of at least 1 MiB, PSync
+Retry a stopped sync with **Sync now**. For files of at least 1 MiB, PSync
 keeps a local transfer receipt when the destination supplies stable file
 identity. It compares the staged prefix byte for byte, appends only the
-remaining data, and checks SHA-256 before and after publication. A changed
-source starts a separate transfer. A replaced or damaged stage requires
-review. Previously completed files are checked again and skipped if equal.
+remaining data, and checks SHA-256 before and after publication. **Pause** keeps
+the worker available. Quitting, a crash or a disconnect preserves eligible
+partial copies. **Cancel** requests removal of the current temporary copy.
+If the drive is unavailable, the next approved sync rechecks ownership first.
+
+When the source changes or a prefix fails validation, PSync starts a new
+attempt. After a fresh, successful check of the published file, it can remove
+superseded stages whose recorded identity and checkpoint contents still match.
+Cleanup moves a candidate to a new `.psync-check-*` folder, then checks the
+open file and its contents again before removal. This adds destination reads,
+especially on SMB. If cleanup is interrupted or the file changes during the
+move, look for a preserved partial in that folder on the next scan.
+Read-only scans never clean up stages. Edited files, replacements, links and
+unrecognized stages stay in place. Look for **Review partial** in **Activity →
+Needs review** and use the folder button to reveal the file. Older receipts
+can still resume matching data but lack the evidence needed for automatic
+cleanup after a source edit.
+
 Some SMB servers require a second full write from staging to the final name.
 If that write was interrupted, check the visible file manually. PSync will
 never append to or remove it. If appropriate, move it aside and retry to
-reuse the complete stage. Review leftover `.psync-*.partial` files under
-Activity if the original source changed. A filename alone cannot establish
-ownership, so PSync leaves these files in place.
+reuse the complete stage.
 
 **Settings → Use incremental scans on launch** is off by default. It allows
 PSync to reuse saved checksums when paths, identities and metadata match.
 The app still enumerates folders. **Unchanged** uses historical evidence and
 does not advance the last verification time. An edit or storage fault that
 leaves metadata unchanged can escape this check. Use **Scan for changes**
-for a full read-only check at any time. The first launch after 24 hours,
+for a full read-only check at any time. In **Compare**, choose **Unchanged**
+to see saved matches for the selected destination, or **Check** for a fresh
+comparison. The first launch after 24 hours,
 a changed configuration or an invalid inventory also reads all contents.
 
 Settings and per-process reports (including filenames) are stored under
@@ -98,7 +113,7 @@ last verification time for each registered source and destination identity.
 
 - This preview does **not** assess whether photos can be removed. Keep existing
   backups. Two folders can share a physical device. An interrupted transfer may
-  leave a hidden `.psync-*.partial` file. No automatic cleanup runs.
+  leave a hidden `.psync-*.partial` file when ownership cannot be established.
 - Full scans read whole files on all connected destinations. Test small folders
   first. Verification covers file contents, not timestamps, extended attributes,
   access control lists or catalog consistency. Select completed catalog backups.
@@ -120,7 +135,9 @@ app. Override `BLOOD` if the compiler is outside `~/.blood/bin`.
 `python3 tests/startup.py` opens short-lived app windows on a logged-in Mac
 with a temporary home and simulated local destinations. `python3 tests/volume.py PATH`
 creates a disposable directory under PATH to test copying and conflict safety.
-`python3 tests/resume.py` exercises interrupted transfers; add `--smb PATH`
+`python3 tests/recovery_session.py [PATH]` checks that the packaged app leaves
+stages untouched in preview and cleans up after a successful sync.
+`python3 tests/resume.py` and `python3 tests/recovery.py` exercise interrupted transfers; add `--smb PATH`
 to run in a disposable child of a share. `python3 tests/incremental.py`
 checks the packaged app across launches with an isolated configuration.
 The app itself requires

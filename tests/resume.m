@@ -6,8 +6,44 @@
 
 static const char *mode;
 static int fallback;
+static int control;
+static int offline;
+static int race_cleanup;
+static ssize_t tracked_read(int fd,void *buf,size_t len,off_t offset) {
+    ssize_t n=pread(fd,buf,len,offset);
+    if (race_cleanup && n>0 && !offset) {
+        char path[PATH_MAX];
+        assert(!fcntl(fd,F_GETPATH,path));
+        const char *ext=strrchr(path,'.');
+        if (ext && !strcmp(ext,".partial")) {
+            int other=open(path,O_WRONLY|O_NOFOLLOW);
+            assert(other>=0 && pwrite(other,"independent",11,0)==11);
+            assert(!fsync(other));
+            close(other);
+            race_cleanup=0;
+        }
+    }
+    return n;
+}
 static off_t public_written;
 static int tracked_rename(int from,const char *src,int to,const char *dest,unsigned flags) {
+    if (from!=to) {
+        if (offline) { errno=ENOTCONN; return -1; }
+        if (!strncmp(mode,"claim-",6) && !strncmp(src,".psync-",7) && faccessat(from,".saved",F_OK,0)) {
+            if (!strcmp(mode,"claim-replace")) {
+                assert(!renameat(from,src,from,".saved"));
+            } else {
+                int marker=openat(from,".saved",O_CREAT|O_EXCL|O_WRONLY,0600);
+                assert(marker>=0);
+                close(marker);
+            }
+            int edit=openat(from,src,O_CREAT|O_WRONLY|O_NOFOLLOW,0600);
+            assert(edit>=0 && pwrite(edit,"late edit",9,0)==9);
+            assert(!fsync(edit));
+            close(edit);
+        }
+        return renameatx_np(from,src,to,dest,flags);
+    }
     if (strncmp(mode,"smb-",4)) return renameatx_np(from,src,to,dest,flags);
     assert(flags==RENAME_EXCL);
     fallback=1;
@@ -16,11 +52,19 @@ static int tracked_rename(int from,const char *src,int to,const char *dest,unsig
 }
 
 static ssize_t tracked_write(int fd,const void *data,size_t n);
+static int tracked_unlink(int fd,const char *name,int flags) {
+    if (offline) { errno=ENOTCONN; return -1; }
+    return unlinkat(fd,name,flags);
+}
+#define unlinkat tracked_unlink
+#define pread tracked_read
 #define renameatx_np tracked_rename
 #define write tracked_write
 #include "../mac.m"
 #undef write
 #undef renameatx_np
+#undef unlinkat
+#undef pread
 
 static off_t first=-1, written;
 
@@ -32,10 +76,21 @@ static void observe(int fd,off_t offset,ssize_t count) {
     if (first<0) first=offset;
     assert(offset==first+written);
     written+=count;
+    if ((!strcmp(mode,"small-edit") || !strcmp(mode,"no-receipt-edit")) && written>=131072) {
+        int edit=open(path,O_WRONLY|O_NOFOLLOW);
+        assert(edit>=0 && pwrite(edit,"changed",7,0)==7);
+        close(edit);
+        ps_cmsg cancel={PS_CTL_MAGIC,PS_CTL_CANCEL};
+        assert(send(control,&cancel,sizeof cancel,0)==sizeof cancel);
+    }
     if (!strcmp(mode,"early") && written>=512*1024) _exit(77);
     if (written>=2*1024*1024) {
         if (!strcmp(mode,"crash")) _exit(77);
-        if (!strcmp(mode,"cancel")) child_cancel=1;
+        if (!strcmp(mode,"cancel") || !strcmp(mode,"quit") || !strcmp(mode,"offline")) {
+            offline=!strcmp(mode,"offline");
+            ps_cmsg c={PS_CTL_MAGIC,!strcmp(mode,"quit") ? PS_CTL_QUIT : PS_CTL_CANCEL};
+            assert(send(control,&c,sizeof c,0)==sizeof c);
+        }
     }
 }
 
@@ -78,11 +133,23 @@ int main(int argc,char **argv) {
     int pair[2];
     assert(socketpair(AF_UNIX,SOCK_DGRAM,0,pair)==0);
     child_fd=pair[0];
+    control=pair[1];
     assert(fcntl(child_fd,F_SETFL,O_NONBLOCK)==0);
-    ps_resume_dir(config,strlen(config));
+    if (strcmp(mode,"no-receipt-edit")) ps_resume_dir(config,strlen(config));
+    ps_cleanup(dest,strlen(dest),sid,64,did,64,"",0);
+    if (!strcmp(mode,"reconnect")) { puts("0 0 0"); return 0; }
     int result=ps_copy(src,strlen(src),dest,strlen(dest),rel,strlen(rel),
                        expected,sizeof expected,sid,64,did,64);
     if (result==1 && first>=0) assert(ps_resumed()==(uint64_t)first);
+    if (result==1 && strcmp(mode,"verify-fail")) {
+        char visible[PATH_MAX];
+        unsigned char actual[32];
+        assert(snprintf(visible,sizeof visible,"%s/%s",dest,rel)<sizeof visible);
+        assert(ps_hash(visible,strlen(visible),actual,sizeof actual) && !memcmp(expected,actual,32));
+        race_cleanup=!strcmp(mode,"race");
+        ps_cleanup(dest,strlen(dest),sid,64,did,64,rel,strlen(rel));
+        assert(!race_cleanup);
+    }
     if (result==1 && !strcmp(mode,"smb-retry")) {
         struct stat st;
         assert(!stat(path,&st));

@@ -108,7 +108,7 @@ fn settings(mut v: ui.View<Msg>,s: State) {
     blue_switch(mut v,"incremental","Use incremental scans on launch",s.incremental,.Incremental)
     lines(mut v,"Reuse recent checksums for unchanged files for up to 24 hours. Scan for changes always verifies file contents.",610.0,SLATE)
     blue_switch(mut v,"notify","Notify me when scans and backups finish",s.notifications,.Notify)
-    caption(mut v,"version","PSync 0.3.4    ·    ⌘N  Add folder      ⌘R  Scan      ⌘,  Settings      ⌘Q  Quit")
+    caption(mut v,"version","PSync 0.3.5    ·    ⌘N  Add folder      ⌘R  Scan      ⌘,  Settings      ⌘Q  Quit")
 }
 
 fn activity(mut v: ui.View<Msg>,s: State) {

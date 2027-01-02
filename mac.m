@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <dlfcn.h>
+#include <dirent.h>
 
 extern char **environ;
 
@@ -131,8 +132,8 @@ int ps_confirm(int kind,const char *name,size_t n,const char *detail,size_t len)
             action=@"Remove from PSync";
         } else if (kind==1) {
             alert.messageText=folder ? [NSString stringWithFormat:@"Stop syncing “%@”?",folder] : @"Stop syncing?";
-            alert.informativeText=@"Completed copies will stay in place. An interrupted transfer may leave "
-                @"a partial file on the destination.\n\nScan again before retrying.";
+            alert.informativeText=@"Completed copies will stay in place. PSync will remove the current "
+                @"temporary copy if it can confirm ownership. Pause or quit to keep progress for later.";
             action=@"Stop Sync";
         } else {
             alert.messageText=[NSString stringWithFormat:@"Change destination for “%@”?",folder];
@@ -202,7 +203,9 @@ size_t ps_rename(const char *name,size_t n,char *out,size_t cap) {
 #define PS_EXIT_CANCELLED 8
 
 enum { PS_PHASE_SCAN=0, PS_PHASE_COPY=1, PS_PHASE_VERIFY=2 };
-enum { PS_CTL_RESUME=0, PS_CTL_PAUSE=1, PS_CTL_CANCEL=2 };
+enum { PS_CTL_RESUME=0, PS_CTL_PAUSE=1, PS_CTL_CANCEL=2, PS_CTL_QUIT=3 };
+static int discard_requested;
+static uint64_t run_id;
 
 typedef struct {
     uint32_t magic;
@@ -358,7 +361,11 @@ static void child_spin_controls(void) {
         if (r==(ssize_t)sizeof c && c.magic==PS_CTL_MAGIC) {
             if (c.cmd==PS_CTL_PAUSE) child_paused=1;
             else if (c.cmd==PS_CTL_RESUME) child_paused=0;
-            else if (c.cmd==PS_CTL_CANCEL) { child_cancel=1; child_paused=0; }
+            else if (c.cmd==PS_CTL_CANCEL || c.cmd==PS_CTL_QUIT) {
+                discard_requested=c.cmd==PS_CTL_CANCEL;
+                child_cancel=1;
+                child_paused=0;
+            }
             continue;
         }
         if (r==0) { child_chan_dead=1; break; }
@@ -659,6 +666,10 @@ int ps_start(int mode,const char *json,size_t n) {
         // The child end of the socketpair becomes the worker's stdout.
         worker.standardOutput = [[NSFileHandle alloc] initWithFileDescriptor:sv[1] closeOnDealloc:NO];
         worker.arguments = @[ @"--worker", @(mode).stringValue, @(getpid()).stringValue, expected ];
+        arc4random_buf(&run_id,sizeof run_id);
+        NSMutableDictionary *env=[NSMutableDictionary dictionaryWithDictionary:NSProcessInfo.processInfo.environment];
+        env[@"PSYNC_TRANSFER_RUN"]=@(run_id).stringValue;
+        worker.environment=env;
         worker.qualityOfService = NSQualityOfServiceUtility;
         NSError *error = nil;
         BOOL ok = [worker launchAndReturnError:&error];
@@ -697,10 +708,10 @@ int ps_status(void) {
 
 // Ask the worker to stop at its next checkpoint. Wait briefly so staged
 // partial files can be removed, then fall back to signals if it is stuck.
-void ps_stop(void) {
+static void stop_worker(int command) {
     if (worker.running) {
         run_cancelled = 1;
-        send_ctl(PS_CTL_CANCEL);
+        send_ctl(command);
         for (int i=0;i<75 && worker.running;i++) usleep(20000);
         if (worker.running) {
             [worker terminate];
@@ -715,6 +726,8 @@ void ps_stop(void) {
     parent_paused = 0;
     close_ipc();
 }
+
+void ps_stop(void) { stop_worker(PS_CTL_QUIT); }
 
 void ps_pause(int paused) {
     paused = paused ? 1 : 0;
@@ -775,6 +788,8 @@ size_t ps_poll(char *out,size_t cap) {
 
 static void parent_gone(void *unused) { (void)unused; _exit(7); }
 int ps_parent(void) {
+    const char *token=getenv("PSYNC_TRANSFER_RUN");
+    if (token) run_id=strtoull(token,NULL,10);
     pid_t parent=getppid();
     if (parent<=1 || flock(STDIN_FILENO,LOCK_EX|LOCK_NB)) return -1;
     int type=0;
@@ -966,6 +981,9 @@ static int root_id(int fd,const char *p, size_t n, unsigned char *out, size_t ca
     }
 }
 
+static void checkpoint(int fd,off_t size,const CC_SHA256_CTX *ctx);
+static void confirm_checkpoint(int fd,off_t size);
+
 // Resume only after comparing the entire staged prefix. Hash the complete
 // source in the same pass, then independently re-read the completed stage.
 static int digest(int fd, int dest, unsigned char *out,int phase,
@@ -990,7 +1008,13 @@ static int digest(int fd, int dest, unsigned char *out,int phase,
             skip=MIN((uint64_t)n,(uint64_t)prefix-done);
             if (pread(dest,prior,skip,done)!=skip || memcmp(buf,prior,skip)) return -2;
         }
-        if (dest>=0 && skip<n && write(dest,buf+skip,n-skip)!=n-skip) return 0;
+        if (dest>=0 && skip<n) {
+            checkpoint(dest,done+n,&ctx);
+            if (write(dest,buf+skip,n-skip)!=n-skip) return 0;
+            confirm_checkpoint(dest,done+n);
+        } else if (dest>=0 && done+n==(uint64_t)prefix && prefix==a.st_size) {
+            checkpoint(dest,prefix,&ctx);
+        }
         done+=(uint64_t)n;
         if (prefix && done>=(uint64_t)prefix) child_transfer=PS_RESUMING;
         if (rel && reln) child_report(phase,rel,reln,done,total,total>0 && done>=total);
@@ -1238,6 +1262,7 @@ static int same_file(int dir,const char *name,int fd) {
 // Local worker-private receipts, never inferred from names found on a drive.
 // File length is the checkpoint; no offset is trusted without a byte comparison.
 static int resume_dir=-1;
+static void load_receipts(void);
 void ps_resume_dir(const char *config,size_t n) {
     if (resume_dir>=0) close(resume_dir);
     resume_dir=-1;
@@ -1253,6 +1278,7 @@ void ps_resume_dir(const char *config,size_t n) {
         else if (folder>=0) close(folder);
     }
     close(base);
+    if (resume_dir>=0) load_receipts();
 }
 
 typedef struct {
@@ -1284,12 +1310,313 @@ static void receipt_key(TransferReceipt *receipt,const char *sid,const char *did
     for (int k=0;k<32;k++) snprintf(record+2*k,3,"%02x",receipt->key[k]);
 }
 
+// One journal per attempt. The mapping and relative path survive source edits.
+// Alternate two write-ahead checkpoints so either side of a crash during a
+// write has a content witness. A torn checkpoint never authorizes deletion.
+typedef struct {
+    TransferReceipt stage;
+    char sid[64],did[64],rel[PATH_MAX];
+    unsigned char expected[32],seal[32];
+} Attempt;
+typedef struct {
+    unsigned char seal[32];
+    off_t size;
+    unsigned char hash[32],sum[32];
+} Witness;
+typedef struct {
+    unsigned char seal[32];
+    uint64_t run,cancelled;
+    unsigned char sum[32];
+} Owner;
+typedef struct { Attempt attempt; Owner owner; Witness slots[2]; } Journal;
+typedef struct Pending {
+    Journal data;
+    char name[64];
+    int protected;
+    struct Pending *next;
+} Pending;
+static Pending *pending;
+static int journal_fd=-1,stage_fd=-1,slot;
+static Journal current;
+
+// A source may legitimately contain a file with the same name as a stage.
+// In that case the destination entry is now part of the user's mapping.
+void ps_protect(const char *leaf,size_t n) {
+    for (Pending *p=pending;p;p=p->next) {
+        char name[64];
+        stage_name(name,&p->data.attempt.stage);
+        if (strlen(name)==n && !strncasecmp(name,leaf,n)) p->protected=1;
+    }
+}
+
+static int sealed(const void *data,size_t n,const unsigned char *sum) {
+    unsigned char actual[32];
+    return CC_SHA256(data,(CC_LONG)n,actual) && !memcmp(actual,sum,32);
+}
+
+static void journal_name(char name[64],const Attempt *a) {
+    snprintf(name,64,"stage-%016llx%016llx",a->stage.nonce[0],a->stage.nonce[1]);
+}
+
+static int read_journal(const char *name,Journal *j,int flags) {
+    int fd=openat(resume_dir,name,flags|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if (fd<0) return -1;
+    struct stat st;
+    char key[64];
+    Attempt *a=&j->attempt;
+    if (!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_nlink==1 &&
+        st.st_uid==geteuid() && !(st.st_mode&077) && st.st_size==sizeof *j &&
+        pread(fd,j,sizeof *j,0)==sizeof *j && sealed(a,offsetof(Attempt,seal),a->seal) &&
+        a->rel[0] && !a->rel[PATH_MAX-1] && a->rel[0]!='/' && strncmp(a->rel,"../",3) && !strstr(a->rel,"/../") &&
+        !memcmp(a->seal,j->owner.seal,32) && sealed(&j->owner,offsetof(Owner,sum),j->owner.sum)) {
+        journal_name(key,a);
+        if (!strcmp(name,key)) return fd;
+    }
+    close(fd);
+    return -1;
+}
+
+static void load_receipts(void) {
+    while (pending) { Pending *p=pending; pending=p->next; free(p); }
+    int fd=openat(resume_dir,".",O_DIRECTORY|O_CLOEXEC);
+    if (fd<0) return;
+    DIR *dir=fdopendir(fd);
+    if (!dir) { close(fd); return; }
+    struct dirent *entry;
+    while ((entry=readdir(dir))) {
+        if (strncmp(entry->d_name,"stage-",6) || strlen(entry->d_name)!=38) continue;
+        Pending *p=calloc(1,sizeof *p);
+        if (!p) break;
+        int journal=read_journal(entry->d_name,&p->data,O_RDONLY);
+        if (journal<0) { free(p); continue; }
+        close(journal);
+        strcpy(p->name,entry->d_name);
+        p->next=pending;
+        pending=p;
+    }
+    closedir(dir);
+}
+
+static int set_owner(int fd,Journal *j,uint64_t run,int cancelled) {
+    Owner *o=&j->owner;
+    memcpy(o->seal,j->attempt.seal,32);
+    o->run=run;
+    o->cancelled=cancelled;
+    CC_SHA256(o,offsetof(Owner,sum),o->sum);
+    return pwrite(fd,o,sizeof *o,offsetof(Journal,owner))==sizeof *o;
+}
+
+// If the worker is blocked in network I/O the parent can only record intent.
+// A later approved worker still has to prove ownership on the mounted volume.
+void ps_cancel(const char *config,size_t n) {
+    if (!worker.running) return;
+    stop_worker(PS_CTL_CANCEL);
+    if (!run_id) return;
+    ps_resume_dir(config,n);
+    for (Pending *p=pending;resume_dir>=0 && p;p=p->next) {
+        if (p->data.owner.run!=run_id) continue;
+        Journal j;
+        int fd=read_journal(p->name,&j,O_RDWR);
+        if (fd<0) continue;
+        if (j.owner.run==run_id && set_owner(fd,&j,0,1)) fsync(fd);
+        close(fd);
+    }
+}
+
+static void checkpoint(int fd,off_t size,const CC_SHA256_CTX *ctx) {
+    if (fd!=stage_fd) return;
+    Witness *w=&current.slots[slot];
+    CC_SHA256_CTX copy=*ctx;
+    memcpy(w->seal,current.attempt.seal,32);
+    w->size=size;
+    CC_SHA256_Final(w->hash,&copy);
+    CC_SHA256(w,offsetof(Witness,sum),w->sum);
+    if (journal_fd<0 || pwrite(journal_fd,w,sizeof *w,offsetof(Journal,slots)+slot*sizeof *w)==sizeof *w)
+        slot^=1;
+}
+
+// Once a write returns, a subsequent truncation to the prior checkpoint is
+// an independent change. Keep both candidates only across an in-flight write.
+static void confirm_checkpoint(int fd,off_t size) {
+    if (fd!=stage_fd || current.slots[slot^1].size!=size) return;
+    current.slots[slot].size=-1;
+    if (journal_fd>=0)
+        pwrite(journal_fd,&current.slots[slot].size,sizeof(off_t),
+               offsetof(Journal,slots)+slot*sizeof(Witness)+offsetof(Witness,size));
+}
+
+static int belongs(const Attempt *a,const char *sid,const char *did,const char *rel) {
+    return !memcmp(a->sid,sid,64) && !memcmp(a->did,did,64) && !strcmp(a->rel,rel);
+}
+
+static int stable_stage(int fd,const struct stat *before) {
+    struct stat after;
+    return stage_identity(fd,&after) && before->st_size==after.st_size &&
+        !memcmp(&before->st_mtimespec,&after.st_mtimespec,sizeof after.st_mtimespec) &&
+        !memcmp(&before->st_ctimespec,&after.st_ctimespec,sizeof after.st_ctimespec);
+}
+
+// Return the matching checkpoint slot. Neither the random name nor matching
+// bytes by themselves identify a PSync file.
+static int witnessed(int dir,const char *name,int fd,const Journal *j,struct stat *st) {
+    const TransferReceipt *r=&j->attempt.stage;
+    if (!stage_identity(fd,st) || st->st_ino!=r->inode ||
+        memcmp(&st->st_birthtimespec,&r->birth,sizeof r->birth) || !same_file(dir,name,fd)) return -1;
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    unsigned char buf[131072],hash[32];
+    // A non-resumable copy still needs a content check when stopping.
+    int finish_cleanup=discard_requested || (journal_fd<0 && stage_fd>=0);
+    for (off_t pos=0;pos<st->st_size;) {
+        if (!finish_cleanup && child_wait_active()) return -1;
+        ssize_t n=pread(fd,buf,MIN(sizeof buf,(size_t)(st->st_size-pos)),pos);
+        if (n<=0) return -1;
+        CC_SHA256_Update(&ctx,buf,(CC_LONG)n);
+        pos+=n;
+    }
+    CC_SHA256_Final(hash,&ctx);
+    if (!stable_stage(fd,st) || !same_file(dir,name,fd)) return -1;
+    for (int i=0;i<2;i++) {
+        const Witness *w=&j->slots[i];
+        if (w->size==st->st_size && !memcmp(w->seal,j->attempt.seal,32) &&
+            sealed(w,offsetof(Witness,sum),w->sum) && !memcmp(w->hash,hash,32)) return i;
+    }
+    return -1;
+}
+
+static int stage_parent(const char *root,size_t rn,const Attempt *a) {
+    int base=ps_pin(root,rn,a->did,64);
+    if (base<0) return -1;
+    char path[PATH_MAX];
+    strcpy(path,a->rel);
+    char *slash=strrchr(path,'/');
+    if (!slash) return base;
+    *slash=0;
+    int dir=openat(base,path,O_DIRECTORY|O_NOFOLLOW_ANY|O_CLOEXEC);
+    struct stat st,sub;
+    if (dir>=0 && (fstat(base,&st) || fstat(dir,&sub) || sub.st_dev!=st.st_dev)) {
+        close(dir);
+        dir=-1;
+    }
+    close(base);
+    return dir;
+}
+
+// Never unlink the original directory entry. A writer could substitute a
+// different object between our last stat and unlink. Claim the entry in a
+// newly created, private directory, then verify what was actually moved.
+// The second random name is generated after opening that directory, and
+// never exposed before the move. A failed restore must not clobber a new file.
+static int remove_claimed(int parent,const char *name,int fd,const Journal *j) {
+    TransferReceipt random={0};
+    arc4random_buf(random.nonce,sizeof random.nonce);
+    char folder[64],leaf[64];
+    snprintf(folder,sizeof folder,".psync-check-%016llx%016llx",random.nonce[0],random.nonce[1]);
+    if (mkdirat(parent,folder,0700)) { close(fd); return 0; }
+    int dir=openat(parent,folder,O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if (dir<0) { close(fd); return 0; }
+    struct stat sub,entry,st;
+    int removed=0;
+    if (fstat(dir,&sub) || sub.st_uid!=geteuid() || (sub.st_mode&0022)) goto done;
+    arc4random_buf(random.nonce,sizeof random.nonce);
+    stage_name(leaf,&random);
+    if (renameatx_np(parent,name,dir,leaf,RENAME_EXCL)) {
+        // Finder-mounted SMB may lack exclusive rename. The private directory
+        // and one-use leaf are both ours; never fall back in a shared folder.
+        if (errno!=ENOTSUP && errno!=EOPNOTSUPP) goto done;
+        if (!fstatat(dir,leaf,&entry,AT_SYMLINK_NOFOLLOW) || errno!=ENOENT ||
+            renameat(parent,name,dir,leaf)) goto done;
+    }
+    // smbfs may synthesize inode numbers from the path. Only the still-open
+    // descriptor validated before the move can establish continuity here.
+    // Keep the recorded birth time and content checks unchanged.
+    Journal claimed=*j;
+    struct statfs fs;
+    if (stage_identity(fd,&st) && st.st_ino!=claimed.attempt.stage.inode &&
+        !fstatfs(fd,&fs) && !strcmp(fs.f_fstypename,"smbfs") && same_file(dir,leaf,fd))
+        claimed.attempt.stage.inode=st.st_ino;
+    if (same_file(dir,leaf,fd) && witnessed(dir,leaf,fd,&claimed,&st)>=0 &&
+        stable_stage(fd,&st) && same_file(dir,leaf,fd)) {
+        // Close our reader before asking Darwin to reject busy files.
+        close(fd);
+        fd=-1;
+        if (!unlinkat(dir,leaf,AT_NODELETEBUSY)) removed=1;
+    }
+    if (!removed) renameatx_np(dir,leaf,parent,name,RENAME_EXCL);
+done:
+    if (fd>=0) close(fd);
+    if (!fstatat(parent,folder,&entry,AT_SYMLINK_NOFOLLOW) && !fstat(dir,&sub) &&
+        entry.st_dev==sub.st_dev && entry.st_ino==sub.st_ino) unlinkat(parent,folder,AT_REMOVEDIR);
+    close(dir);
+    return removed;
+}
+
+static int retire(const char *root,size_t rn,const char *record,const Attempt *expected) {
+    Journal j;
+    int journal=-1;
+    if (record) {
+        journal=read_journal(record,&j,O_RDONLY);
+        if (journal<0) return 0;
+    } else {
+        // Small files and unavailable local storage use only this worker's
+        // live checkpoint. No subsequent process can claim these stages.
+        j=current;
+    }
+    int dir=-1,fd=-1,again=-1,removed=0;
+    char name[64];
+    struct stat st,a,b;
+    if (memcmp(expected,&j.attempt,sizeof *expected)) goto done;
+    dir=stage_parent(root,rn,expected);
+    if (dir<0) goto done;
+    stage_name(name,&expected->stage);
+    fd=openat(dir,name,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+    if (fd<0) {
+        if (errno==ENOENT && journal>=0 && same_file(resume_dir,record,journal)) unlinkat(resume_dir,record,0);
+        goto done;
+    }
+    if (witnessed(dir,name,fd,&j,&st)<0) goto done;
+    again=stage_parent(root,rn,expected);
+    if (again<0 || fstat(dir,&a) || fstat(again,&b) || a.st_dev!=b.st_dev || a.st_ino!=b.st_ino ||
+        (journal>=0 && !same_file(resume_dir,record,journal)) ||
+        !stable_stage(fd,&st) || !same_file(again,name,fd)) goto done;
+    int claimed=remove_claimed(again,name,fd,&j);
+    fd=-1;
+    if (claimed) {
+        removed=1;
+        if (journal>=0 && same_file(resume_dir,record,journal)) unlinkat(resume_dir,record,0);
+    }
+done:
+    if (again>=0) close(again);
+    if (fd>=0) close(fd);
+    if (dir>=0) close(dir);
+    if (journal>=0) close(journal);
+    return removed;
+}
+
+// Empty relative path processes only previously cancelled attempts.
+int ps_cleanup(const char *root,size_t rn,const char *sid,size_t sl,const char *did,size_t dl,
+               const char *rel,size_t ln) {
+    if (!pending || resume_dir<0 || sl!=64 || dl!=64) return 0;
+    char path[PATH_MAX];
+    if (ln && !pathbuf(path,rel,ln)) return 0;
+    int count=0;
+    for (Pending *p=pending;p;p=p->next) {
+        Attempt *a=&p->data.attempt;
+        if (p->protected || (!ln && !p->data.owner.cancelled) || !belongs(a,sid,did,ln?path:a->rel)) continue;
+        if (child_wait_active()) break;
+        count+=retire(root,rn,p->name,a);
+    }
+    return count;
+}
+
 // Hint only: never use a receipt's existence as permission to change a
 // visible file, even if its bytes match the beginning of the source.
 int ps_interrupted(const char *sid,size_t sl,const char *did,size_t dl,
                    const char *expected,size_t en,const char *rel,size_t ln) {
     char path[PATH_MAX],record[65];
     if (resume_dir<0 || sl!=64 || dl!=64 || en!=32 || !pathbuf(path,rel,ln)) return 0;
+    for (Pending *p=pending;p;p=p->next)
+        if (belongs(&p->data.attempt,sid,did,path)) return 1;
     TransferReceipt receipt={0};
     receipt_key(&receipt,sid,did,(const unsigned char *)expected,path,record);
     struct stat st;
@@ -1297,7 +1624,7 @@ int ps_interrupted(const char *sid,size_t sl,const char *did,size_t dl,
 }
 
 // A lost or malformed receipt cannot authorize touching any existing file.
-static int open_stage(int dir,int in,const char *sid,const char *did,const char *rel,
+static int legacy_stage(int dir,int in,const char *sid,const char *did,const char *rel,
                       const unsigned char *expected,char *tmp,char *record,off_t *prefix) {
     TransferReceipt receipt={0};
     arc4random_buf(receipt.nonce,sizeof receipt.nonce);
@@ -1325,28 +1652,88 @@ static int open_stage(int dir,int in,const char *sid,const char *did,const char 
                     return -2;
                 }
                 *prefix=st.st_size;
+                memset(&current,0,sizeof current);
+                current.attempt.stage=old;
                 return fd;
             }
             if (errno!=ENOENT) return -2;
             if (unlinkat(resume_dir,record,0)) return -2;
         } else if (errno!=ENOENT) return -2;
     }
-    stage_name(tmp,&receipt);
-    int fd=openat(dir,tmp,O_CREAT|O_EXCL|O_RDWR|O_NOFOLLOW,0600);
-    if (fd<0 || !*record) return fd;
-    if (stage_identity(fd,&st)) {
-        receipt.inode=st.st_ino;
-        receipt.birth=st.st_birthtimespec;
-        CC_SHA256(&receipt,offsetof(TransferReceipt,checksum),receipt.checksum);
-        int journal=openat(resume_dir,record,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);
-        if (journal>=0) {
-            int saved=write(journal,&receipt,sizeof receipt)==sizeof receipt && !fsync(journal);
+    *record=0;
+    return -1;
+}
+
+static int open_stage(int dir,int in,const char *sid,const char *did,const char *rel,
+                      const unsigned char *expected,char *tmp,char *record,off_t *prefix,int fresh) {
+    struct stat src,st;
+    if (fstat(in,&src) || !S_ISREG(src.st_mode)) return -1;
+    *record=0;
+    *prefix=0;
+    if (!fresh && resume_dir>=0) {
+        for (Pending *p=pending;p;p=p->next) {
+            Attempt *a=&p->data.attempt;
+            if (p->protected || !belongs(a,sid,did,rel) || memcmp(a->expected,expected,32) || p->data.owner.cancelled) continue;
+            int journal=read_journal(p->name,&current,O_RDWR);
+            if (journal<0) continue;
+            if (memcmp(a,&current.attempt,sizeof *a) || current.owner.cancelled) { close(journal); continue; }
+            stage_name(tmp,&a->stage);
+            int fd=openat(dir,tmp,O_RDWR|O_APPEND|O_NOFOLLOW|O_NONBLOCK);
+            if (fd<0) { close(journal); continue; }
+            int matched=witnessed(dir,tmp,fd,&current,&st);
+            if (matched>=0 && st.st_size<=src.st_size && set_owner(journal,&current,run_id,0)) {
+                strcpy(record,p->name);
+                journal_fd=journal;
+                stage_fd=fd;
+                slot=matched^1;
+                *prefix=st.st_size;
+                return fd;
+            }
+            close(fd);
             close(journal);
-            if (saved) return fd;
-            unlinkat(resume_dir,record,0);
         }
+        int legacy=legacy_stage(dir,in,sid,did,rel,expected,tmp,record,prefix);
+        if (legacy>=0) stage_fd=legacy;
+        else *record=0;
     }
-    *record=0; // Unsupported file identity or local storage unavailable.
+    if (stage_fd<0) {
+        if (child_wait_active()) return -1;
+        memset(&current,0,sizeof current);
+        arc4random_buf(current.attempt.stage.nonce,sizeof current.attempt.stage.nonce);
+        stage_name(tmp,&current.attempt.stage);
+        stage_fd=openat(dir,tmp,O_CREAT|O_EXCL|O_RDWR|O_NOFOLLOW,0600);
+    }
+    Attempt *a=&current.attempt;
+    int fd=stage_fd;
+    if (fd<0 || !stage_identity(fd,&st)) { stage_fd=-1; return fd; }
+    memcpy(a->sid,sid,64);
+    memcpy(a->did,did,64);
+    strcpy(a->rel,rel);
+    memcpy(a->expected,expected,32);
+    a->stage.inode=st.st_ino;
+    a->stage.birth=st.st_birthtimespec;
+    CC_SHA256(a,offsetof(Attempt,seal),a->seal);
+    slot=0;
+    CC_SHA256_CTX empty;
+    CC_SHA256_Init(&empty);
+    if (resume_dir<0 || src.st_size<1024*1024 || *record) {
+        if (!*prefix) checkpoint(fd,0,&empty);
+        return fd;
+    }
+    journal_name(record,a);
+    journal_fd=openat(resume_dir,record,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW,0600);
+    if (journal_fd>=0) {
+        if (ftruncate(journal_fd,sizeof current)==0 &&
+            pwrite(journal_fd,a,sizeof *a,0)==sizeof *a && set_owner(journal_fd,&current,run_id,0)) {
+            checkpoint(fd,0,&empty);
+            if (slot==1 && !fsync(journal_fd)) return fd;
+        }
+        if (same_file(resume_dir,record,journal_fd)) unlinkat(resume_dir,record,0);
+        close(journal_fd);
+        journal_fd=-1;
+    }
+    checkpoint(fd,0,&empty);
+    *record=0;
     return fd;
 }
 
@@ -1388,12 +1775,20 @@ int ps_copy(const char *src,size_t sn,const char *root,size_t rn,
     if (child_wait_active()) { ok=-10; goto done; }
     if (!fstatat(dir,part,&b,AT_SYMLINK_NOFOLLOW) || errno!=ENOENT) { ok=-8; goto done; }
     ok=-3;
-    fd=open_stage(dir,in,sid,did,disp,expected,tmp,record,&resumed_bytes);
-    if (fd==-2) ok=-11;
-    if (fd<0) goto done;
+    fd=open_stage(dir,in,sid,did,disp,expected,tmp,record,&resumed_bytes,0);
+    if (fd<0) { if (child_wait_active()) ok=-10; goto done; }
     ok=stream_verified(in,fd,expected,disp,ln,resumed_bytes);
+    if (ok==-11 && !child_wait_active() && lseek(in,0,SEEK_SET)==0) {
+        // The saved prefix disagrees. Never truncate it or append further.
+        if (journal_fd>=0) close(journal_fd);
+        journal_fd=stage_fd=-1;
+        close(fd);
+        fd=open_stage(dir,in,sid,did,disp,expected,tmp,record,&resumed_bytes,1);
+        if (fd<0) goto done;
+        ok=stream_verified(in,fd,expected,disp,ln,0);
+    }
     if (ok==1) {
-        if (!same_file(dir,tmp,fd)) {
+        if (fstat(fd,&b) || b.st_nlink!=1 || !same_file(dir,tmp,fd)) {
             ok=-7;
         } else if (child_wait_active()) {
             ok=-10;
@@ -1417,9 +1812,29 @@ int ps_copy(const char *src,size_t sn,const char *root,size_t rn,
         }
     }
     // Keep recoverable stages on failure. Never remove a public SMB file.
-    if (fd>=0 && (!*record || ok==1)) {
-        if (same_file(dir,tmp,fd)) unlinkat(dir,tmp,0);
-        if (*record) unlinkat(resume_dir,record,0);
+    if (journal_fd>=0) {
+        if (ok==1 && !same_file(dir,tmp,fd)) {
+            if (same_file(resume_dir,record,journal_fd)) unlinkat(resume_dir,record,0);
+        } else if (ok==1 || discard_requested) {
+            if (discard_requested && set_owner(journal_fd,&current,0,1)) fsync(journal_fd);
+            // Let SMB settle the writer's size and timestamps before opening
+            // an independent handle to validate the last checkpoint.
+            close(fd);
+            fd=-1;
+            retire(root,rn,record,&current.attempt);
+        } else {
+            set_owner(journal_fd,&current,0,0);
+        }
+        close(journal_fd);
+        journal_fd=stage_fd=-1;
+    } else if (stage_fd>=0) {
+        if (same_file(dir,tmp,fd) && (!resumed_bytes || ok==1 || discard_requested)) {
+            close(fd);
+            fd=-1;
+            retire(root,rn,NULL,&current.attempt);
+        }
+        if (*record && ok==1) unlinkat(resume_dir,record,0);
+        stage_fd=-1;
     }
 done:
     if (fd>=0) close(fd);

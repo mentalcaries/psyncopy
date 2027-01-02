@@ -5,6 +5,9 @@ extern service Mac {
     fn expected(mapping:[u8], fingerprint:[u8]) -> i32 = "ps_expected"
     fn status() -> i32 = "ps_status"
     fn stop() = "ps_stop"
+    fn cancel(config:[u8]) = "ps_cancel"
+    fn protect(leaf:[u8]) = "ps_protect"
+    fn cleanup(root:[u8],sid:[u8],did:[u8],rel:[u8]) -> i32 = "ps_cleanup"
     fn parent() -> i32 = "ps_parent"
     fn resume_dir(config:[u8]) = "ps_resume_dir"
     fn resumed() -> u64 = "ps_resumed"
@@ -462,6 +465,8 @@ fn run_jobs(jobs: Vec<Job>, mode: u64) -> Report needs { Mac, std.sys.Fs } {
         let job_ok = true
         r.files += src.items.len()
         for f in src.items {
+            let leaf = std.path.file_name(f.rel) ?? ""
+            if leaf.len() == 47 { Mac.protect(leaf) }
             let path = std.path.join(j.source.path,f.rel)
             let key = std.enc.hex_str(f.hash)
             if seen.lookup(key) is .Some(first) {
@@ -476,6 +481,9 @@ fn run_jobs(jobs: Vec<Job>, mode: u64) -> Report needs { Mac, std.sys.Fs } {
                 job_ok = false
                 dests.push(Destination { complete: false })
                 continue
+            }
+            if write && j.approved && Mac.cleanup(dest.path,j.source.id,dest.id,"") > 0 {
+                r.details.push("Removed cancelled temporary copies   ·   ${dest.path}")
             }
             let target = scan_tree(dest,mut r,true)
             if target.cancelled || Mac.cancelled() != 0 {
@@ -589,14 +597,25 @@ fn run_jobs(jobs: Vec<Job>, mode: u64) -> Report needs { Mac, std.sys.Fs } {
             }
         }
     }
-    // A resumed stage can disappear during publication, after inventory.
+    counts(2,plan.len(),plan.len())
+    finalize_checks(jobs,checks,mut r)
+    // Only fresh matches surviving the final source and destination rechecks
+    // can release earlier attempts. Preview and cached matches never do.
     for i in 0..r.summaries.len() {
+        let j = jobs[i]
+        let write = (mode == 1 && !(j.manual ?? false)) || mode == 2 || mode == i+3
         for k in 0..r.summaries[i].destinations.len() {
+            let dest = j.targets[k]
+            if write && j.approved && r.summaries[i].destinations[k].complete {
+                for row in r.summaries[i].destinations[k].rows {
+                    if row.status == "Identical" && Mac.cleanup(dest.path,j.source.id,dest.id,row.rel) > 0 {
+                        r.details.push("Removed superseded temporary copies   ·   ${dest.path}/${row.rel}")
+                    }
+                }
+            }
             prune_stages(jobs[i].targets[k],mut r.summaries[i].destinations[k],mut r.details)
         }
     }
-    counts(2,plan.len(),plan.len())
-    finalize_checks(jobs,checks,mut r)
     move r
 }
 
@@ -611,6 +630,7 @@ fn prune_stages(root:Root,mut d:Destination,mut details:Vec<str>) needs { std.sy
         if !leaf.starts_with(".psync-") { continue }
         let path = std.path.join(root.path,row.rel)
         if std.sys.Fs.exists(path) ?? true {
+            d.rows[n].status = "Review partial"
             details.push("Review possible interrupted copy   ·   $path")
         } else {
             let _ = d.rows.remove(n) ?? { continue }

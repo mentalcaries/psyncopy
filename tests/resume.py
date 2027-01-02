@@ -55,8 +55,8 @@ def exercise(worker, base, backup):
     code, offset, count = copy(dest, "cancel")
     assert code == -10 and offset == start and count >= 2 * MIB
     assert not (dest / REL).exists()
-    # Cancellation may discard or retain staging, but retry must be safe.
-    finish(dest, stage.stat().st_size if stage.exists() else 0)
+    assert not stage.exists()
+    finish(dest, 0)
 
     dest, stage = interrupt("public")
     public = dest / REL
@@ -105,8 +105,8 @@ def exercise(worker, base, backup):
     moved = stage.with_suffix(".saved")
     stage.rename(moved)
     stage.write_bytes(moved.read_bytes())
-    assert copy(dest) == (-11, -1, 0)
-    assert not (dest / REL).exists()
+    assert copy(dest) == (1, 0, len(DATA))
+    assert (dest / REL).read_bytes() == DATA
     assert stage.read_bytes() == moved.read_bytes()
 
     for case in ("corrupt", "changed"):
