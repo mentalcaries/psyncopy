@@ -16,16 +16,14 @@ fn overview_title(s:State) -> str {
     if !s.preview { return if s.completion.is_empty() { "Ready to scan" } else { s.completion.clone() } }
     if s.report.failed > 0 { return "Backup incomplete" }
     let result = outcome(s)
-    if result.ends_with("All copies verified") { return "All backups verified" }
-    if s.report.incomplete { return "Verification incomplete" }
-    if s.report.pending > 0 && s.report.warnings == 0 { return "Files waiting for backup" }
+    if result.ends_with("All copies verified") || result == "All files in sync" { return "All backups verified" }
     result
 }
 
 fn overview_detail(s:State) -> str {
     if s.busy { return s.live.file.clone() }
     if s.jobs.is_empty() { return "Choose a source and its backup locations." }
-    if !s.preview { return "Scan to check your backup locations." }
+    if !s.preview { return "Choose Verify all files to check your backups without copying." }
     let r = s.report
     let parts:Vec<str> = []
     let offline:u64 = 0
@@ -34,7 +32,7 @@ fn overview_detail(s:State) -> str {
     }
     if offline > 0 { parts.push(if offline == 1 { "1 destination offline" } else { "$offline destinations offline" }) }
     if r.failed > 0 { parts.push(if r.failed == 1 { "1 copy failed" } else { "${r.failed} copies failed" }) }
-    if r.pending > 0 { parts.push("${r.pending} pending") }
+    if r.pending > 0 { parts.push("${r.pending} waiting to copy") }
     if parts.is_empty() {
         if r.warnings > 0 || r.incomplete { return "Review the latest scan for details." }
         if r.copied > 0 { parts.push(if r.copied == 1 { "1 copy added" } else { "${r.copied} copies added" }) }
@@ -46,24 +44,48 @@ fn overview_detail(s:State) -> str {
     std.text.join(parts,"  ·  ")
 }
 
+fn activity_kind(s:State) -> str {
+    if s.report.copied > 0 || s.report.failed > 0 { return "Backup" }
+    if s.mode == 1 { return "Automatic check" }
+    "Manual check"
+}
+
+fn activity_counts(s:State) -> str {
+    let parts:Vec<str> = []
+    let r = s.report
+    let verified = verified_count(s)
+    let cached:u64 = 0
+    for x in r.summaries {
+        for d in x.destinations { cached += d.cached }
+    }
+    if r.copied > 0 { parts.push("${r.copied} copied") }
+    if r.copied_bytes > 0 { parts.push("${folder_ui_size(r.copied_bytes)} transferred") }
+    if verified > 0 { parts.push(if verified == 1 { "1 file verified" } else { "$verified files verified" }) }
+    if cached > 0 { parts.push("$cached unchanged") }
+    if r.pending > 0 { parts.push("${r.pending} waiting to copy") }
+    if r.failed > 0 { parts.push("${r.failed} failed") }
+    if r.warnings > 0 { parts.push(if r.warnings == 1 { "1 warning" } else { "${r.warnings} warnings" }) }
+    std.text.join(parts,"  ·  ")
+}
+
 fn run_details(mut v:ui.View<Msg>,s:State) {
-    let sync = false
-    for i in 0..s.jobs.len() { if writing(s,i) { sync = true } }
-    let kind = if sync { "Backup" } else { "Read-only scan" }
+    let kind = activity_kind(s)
     let time = if s.duration == 0 { "Under a second" } else if s.duration == 1 { "1 second" } else { "${s.duration} seconds" }
     let r = s.report
     let style = panel(mut v,WHITE,LINE,16.0)
     v.col("run",ui.Box { style,gap:7.0 }) { mut v =>
         v.row("summary",ui.Box { gap:10.0,align:.Center }) { mut v =>
-            let good = outcome(s).ends_with("All copies verified")
-            let warning = r.incomplete || r.warnings > 0
+            let result = outcome(s)
+            let backup = result.ends_with("All copies verified")
+            let good = backup || result == "All files in sync"
+            let warning = r.incomplete || r.warnings > 0 || r.failed > 0 || r.pending > 0
             symbol(mut v,"result",if good { "checkmark.circle" } else if warning { "exclamationmark.circle" } else { "info.circle" },23.0,if good { GREEN } else if warning { AMBER } else { BLUE })
-            v.text_box("title",if good && sync { "Backup complete" } else { overview_title(s) },.Fill,.Hug,ink(mut v,17.0,ui.FACE_SEMIBOLD,INK))
+            v.text_box("title",if backup { "Backup complete" } else { result },.Fill,.Hug,ink(mut v,17.0,ui.FACE_SEMIBOLD,INK))
             if !r.details.is_empty() { link(mut v,"log",if s.diagnostics { "Hide log" } else { "Show log" },.Diagnostics) }
         }
         caption(mut v,"type","$kind  ·  ${s.scanned}  ·  $time")
-        let copied = if sync { "${r.copied} copied  ·  ${folder_ui_size(r.copied_bytes)} transferred" } else { "${r.files} source files" }
-        lines(mut v,"$copied  ·  ${verified_count(s)} verified  ·  ${r.pending} pending  ·  ${r.warnings} warnings",610.0,SLATE)
-        if r.reused > 0 { lines(mut v,"${r.reused} saved checksums reused. Run Scan for changes for fresh verification.",610.0,SLATE) }
+        let counts = activity_counts(s)
+        if !counts.is_empty() { lines(mut v,counts,610.0,SLATE) }
+        if r.reused > 0 { lines(mut v,"This check used previous results. Choose Verify all files to read every file again.",610.0,SLATE) }
     }
 }

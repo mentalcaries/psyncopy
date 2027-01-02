@@ -2,6 +2,7 @@ namespace psync
 
 @derive(std.Json)
 struct Live {
+    folder:u64 = 0, target:u64 = 0, checked:u64 = 0
     phase:u64 = 0, flags:u64 = 0, length:u64 = 0, planned:u64 = 0, done:u64 = 0
     position:u64 = 0, completed:u64 = 0, failed:u64 = 0, stalled:bool = false
     amount:str = "", speed:str = "", eta:str = "", file:str = ""
@@ -84,8 +85,77 @@ fn sync_arrows(mut v:ui.View<Msg>,frame:u64) {
     })
 }
 
+fn checking_folders(live:Live) -> bool {
+    live.phase == 0 || (live.phase == 2 && live.position == 0 && live.planned == 0 && live.length == 0)
+}
+
+fn check_title(s:State) -> str {
+    if s.stopping || s.paused || s.live.stalled { return transfer_phase(s) }
+    if s.live.phase == 2 { return "Final verification" }
+    let n = s.live.folder
+    if n == 0 || n > s.jobs.len() { return "Checking synced folders" }
+    "Checking ${shortened(job_name(s.jobs[n-1]),35)}"
+}
+
+fn check_position(s:State) -> str {
+    let n = s.live.folder
+    if n == 0 || n > s.jobs.len() || s.live.phase != 0 { return "" }
+    let total:u64 = 0
+    let current:u64 = 0
+    for i in 0..s.jobs.len() {
+        if s.jobs[i].suspended ?? false { continue }
+        total += 1
+        if i+1 == n { current = total }
+    }
+    if current == 0 { return "" }
+    "Folder $current of $total"
+}
+
+fn check_status(s:State,i:u64) -> str {
+    if s.jobs[i].suspended ?? false { return "Paused" }
+    if s.live.phase == 2 || i+1 < s.live.folder { return "Checked" }
+    if i+1 > s.live.folder { return "Waiting" }
+    if s.stopping { return "Stopping…" }
+    if s.paused { return "Paused" }
+    if s.live.stalled { return "Waiting" }
+    "Checking…"
+}
+
+fn check_banner(mut v:ui.View<Msg>,s:State) {
+    let live = s.live
+    let style = panel(mut v,WHITE,LINE,18.0)
+    v.col("check",ui.Box { style,gap:12.0 }) { mut v =>
+        v.row("header",ui.Box { align:.Center,gap:12.0 }) { mut v =>
+            if s.paused || s.stopping || live.stalled {
+                symbol(mut v,"state",if live.stalled { "clock" } else { "pause.circle" },27.0,if live.stalled { AMBER } else { BLUE })
+            } else { sync_arrows(mut v,if s.reduced { 0 } else { s.frame }) }
+            v.col("summary",ui.Box { w:.Fill,gap:4.0 }) { mut v =>
+                v.text_box("title",check_title(s),.Fill,.Hug,ink(mut v,17.0,ui.FACE_SEMIBOLD,INK))
+                let position = check_position(s)
+                if !position.is_empty() { caption(mut v,"position",position) }
+            }
+            link(mut v,"details",if s.check_details { "Hide details  ⌄" } else { "Show details  ›" },.CheckDetails)
+        }
+        if s.check_details {
+            ui.kit.divider_h(mut v,"divider",.Light)
+            let seconds = (std.num.max(s.now,s.started)-s.started)/1000000000
+            let parts:Vec<str> = []
+            if live.phase == 0 && live.folder > 0 && live.folder <= s.jobs.len() {
+                let j = s.jobs[live.folder-1]
+                if live.target == 0 { parts.push("Source folder") }
+                else if live.target <= j.targets.len() { parts.push("Backup on ${destination_label(j.targets[live.target-1].path)}") }
+                if live.checked > 0 { parts.push(if live.checked == 1 { "1 file checked" } else { "${live.checked} files checked" }) }
+            }
+            parts.push(if seconds == 0 { "Under a second" } else if seconds == 1 { "1 second" } else { "$seconds seconds" })
+            lines(mut v,std.text.join(parts,"  ·  "),610.0,SLATE)
+            if !live.file.is_empty() { caption(mut v,"file",shortened(live.file,70)) }
+        }
+    }
+}
+
 fn progress_panel(mut v:ui.View<Msg>,s:State) {
     let live = s.live
+    if s.page == 0 && checking_folders(live) { check_banner(mut v,s); return }
     let active = current_transfer(s)
     let phase = transfer_phase(s)
     let running = !s.paused && !s.stopping && !live.stalled

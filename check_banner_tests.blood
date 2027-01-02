@@ -1,0 +1,52 @@
+namespace psync
+
+test "check title names the source while scanning either side" {
+    let s = verified_overview_fixture()
+    s.busy = true
+    s.live = Live { folder:1,phase:0,target:0 }
+    assert check_title(s) == "Checking Photos"
+    s.live.target = 1
+    assert check_title(s) == "Checking Photos"
+}
+
+test "a check without copies shows final verification and respects pause" {
+    let s = verified_overview_fixture()
+    s.busy = true
+    s.live = Live { folder:1,phase:2,planned:0,done:0 }
+    assert check_title(s) == "Final verification"
+    s.paused = true
+    assert check_title(s) == "Paused"
+}
+
+test "check position skips suspended jobs while row statuses use original indices" {
+    let s = verified_overview_fixture()
+    s.busy = true
+    s.jobs.push(Job {
+        source:Root { path:"/Music",id:"music" },
+        targets:[Root { path:"/MusicBackup",id:"music-backup" }],
+        approved:true,suspended:.Some(true)
+    })
+    s.jobs.push(Job {
+        source:Root { path:"/Documents",id:"docs" },
+        targets:[Root { path:"/DocsBackup",id:"docs-backup" }],approved:true
+    })
+    s.live = Live { folder:1,phase:0 }
+    assert check_position(s) == "Folder 1 of 2"
+    assert check_status(s,0) == "Checking…"
+    assert check_status(s,1) == "Paused"
+    assert check_status(s,2) == "Waiting"
+
+    s.live.folder = 3
+    assert check_title(s) == "Checking Documents"
+    assert check_position(s) == "Folder 2 of 2"
+    assert check_status(s,0) == "Checked"
+    assert check_status(s,1) == "Paused"
+    assert check_status(s,2) == "Checking…"
+}
+
+test "unknown live folder leaves the first job waiting despite a previous verified report" {
+    let s = verified_overview_fixture()
+    s.busy = true
+    s.live = Live { folder:0,phase:0 }
+    assert check_status(s,0) == "Waiting"
+}

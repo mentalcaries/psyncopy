@@ -1,0 +1,65 @@
+namespace psync
+
+const QUICK:u64 = 0
+const FULL:u64 = 1
+const MANUAL:u64 = 2
+const STARTUP_LABELS:[str;3] = ["Check for changes","Verify all files","Do nothing"]
+const STARTUP_VALUES:[str;3] = ["on","off","manual"]
+
+// Keep the old on/off preferences. An existing mapping without a preference
+// previously ran a full check. Unreadable or invalid choices must not copy.
+fn startup_choice(dir:str) -> u64 needs { std.sys.Fs } {
+    let file = "$dir/incremental"
+    if !(std.sys.Fs.exists(file) ?? true) { return FULL }
+    let value = std.sys.Fs.read_text(file) ?? ""
+    for i in 0..STARTUP_VALUES.len() {
+        if value == STARTUP_VALUES[i] { return i }
+    }
+    MANUAL
+}
+
+fn set_startup(mut s:State,choice:u64) needs { std.sys.Fs } {
+    if choice >= STARTUP_VALUES.len() { return }
+    if (try std.sys.write_text("${s.dir}/incremental",STARTUP_VALUES[choice])).is_err() {
+        s.note = "Couldn’t save your startup choice."
+        return
+    }
+    s.startup = choice
+    s.note = ""
+}
+
+fn startup_options(mut v:ui.View<Msg>,s:State) {
+    text(mut v,"opening","When PSync opens",17.0,ui.FACE_SEMIBOLD,INK)
+    let hints:[str;3] = [
+        "Check new and changed files. Reuse previous results for up to 24 hours.",
+        "Read every file to check that your backups match. This takes longer.",
+        "Wait until you start a check or backup yourself."
+    ]
+    let style = panel(mut v,WHITE,LINE,14.0)
+    v.col("startup",ui.Box { style,gap:9.0 }) { mut v =>
+        for i in 0..STARTUP_LABELS.len() {
+            if i > 0 { ui.kit.divider_h(mut v,"line$i",.Light) }
+            let selected = s.startup == i
+            v.row("option$i",ui.Box { gap:12.0,align:.Center,pad:ui.Insets.xy(4.0,2.0) }) { mut v =>
+                v.on_click(.Startup(i))
+                v.describe_click_label(STARTUP_LABELS[i])
+                symbol(mut v,"choice",if selected { "largecircle.fill.circle" } else { "circle" },18.0,if selected { BLUE } else { SLATE })
+                v.col("info",ui.Box { gap:3.0 }) { mut v =>
+                    text(mut v,"name",STARTUP_LABELS[i],14.0,ui.FACE_MEDIUM,INK)
+                    caption(mut v,"hint",hints[i])
+                }
+            }
+        }
+    }
+}
+
+fn status_label(status:str) -> str {
+    match status {
+        "Identical" => "Verified"
+        "Destination only" => "Only in backup"
+        "Different" => "Doesn’t match"
+        "Pending" => "Waiting to copy"
+        "Missing" => "Missing from backup"
+        _ => status.clone()
+    }
+}

@@ -110,29 +110,40 @@ fn outcome(s: State) -> str {
     let verified: u64 = 0
     let unchanged: u64 = 0
     let active: u64 = 0
-    let sync = false
+    let offline:u64 = 0
+    let other_issue = false
     for i in 0..s.jobs.len() {
         if s.jobs[i].suspended ?? false { continue }
         active += 1
         let status = summary_status(s,i)
         if status == "Verified" { verified += 1 }
         if status == "Unchanged" { unchanged += 1 }
-        if writing(s,i) { sync = true }
+        if i < s.report.summaries.len() {
+            for d in s.report.summaries[i].destinations {
+                if !d.online { offline += 1 }
+                else if !d.complete || d.different > 0 || d.pending > 0 { other_issue = true }
+            }
+        }
     }
     if active == 0 { return "All folders paused" }
+    if s.report.failed > 0 { return "Backup incomplete · Copy failed" }
+    if offline > 0 {
+        if other_issue || s.report.warnings > offline { return "Verification incomplete · Backup location offline" }
+        return "Backup location offline"
+    }
     if unchanged > 0 && unchanged+verified == active && !s.report.incomplete && s.report.warnings == 0 && s.report.pending == 0 {
         if active < s.jobs.len() { return "Active folders up to date · Some paused" }
-        return "Incremental scan complete"
+        if s.report.copied > 0 { return "Backup complete" }
+        if verified_count(s) == 0 { return "No changes detected" }
+        return "Quick check complete"
     }
     if verified == active && !s.report.incomplete && s.report.warnings == 0 && s.report.pending == 0 {
         if active < s.jobs.len() { return "Active folders verified · Some paused" }
-        if sync { return "Backup complete · All copies verified" }
-        return "Scan complete · All copies verified"
+        if s.report.copied > 0 { return "Backup complete · All copies verified" }
+        return "All files in sync"
     }
-    if s.report.failed > 0 { return "Backup incomplete · Copy failed" }
     if s.report.incomplete { return "Verification incomplete" }
-    if s.report.warnings > 0 { return "Differences need review" }
-    if s.report.pending > 0 { return "Scan complete · Copies pending" }
+    if s.report.warnings > 0 || s.report.pending > 0 { return "Files need attention" }
     if s.report.files == 0 { return "No files to verify" }
     "Some folders could not be verified"
 }
@@ -156,7 +167,7 @@ fn completion_notice(s: State) -> str {
             }
         }
     }
-    if offline > 0 { message.push(" · Offline destinations: $offline") }
+    if offline > 1 || (offline == 1 && !message.ends_with("Backup location offline")) { message.push(" · Offline destinations: $offline") }
     if reconnected > 0 { message.push(" · Reconnected: $reconnected") }
     if s.report.copied > 0 { message.push(" · Copied: ${s.report.copied}") }
     move message
@@ -244,6 +255,7 @@ fn finish(mut s: State,interrupted: str) needs { std.sys.Fs, std.sys.Clock, Desk
 
 fn tick(mut s: State) needs { Mac, Desktop, std.sys.Fs, std.sys.Clock } {
     if !s.busy { return }
+    s.now = std.sys.Clock.now()
     let b = Vec.filled<u8>(4096,0)
     let n = Desktop.poll(mut b.items.slice_mut(0,4096))
     if n > 0 && n <= b.len() {

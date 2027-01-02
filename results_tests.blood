@@ -130,7 +130,7 @@ test "verification history distinguishes scan from sync and is scoped to root id
         assert s.history[0].sync && s.history[0].copied == 1
         s.mode = 0
         s.report = run_jobs(s.jobs,0)
-        assert outcome(s) == "Scan complete · All copies verified"
+        assert outcome(s) == "All files in sync"
         make_records(mut s,"Wednesday","")
         assert !s.history[0].sync
         std.sys.write_text("${target.path}/one.jpg","other")?

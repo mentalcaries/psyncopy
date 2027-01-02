@@ -1,4 +1,4 @@
-# PSync 0.3.5 — development preview
+# PSync 0.3.6 — development preview
 
 PSync checks all selected folders before copying. The percentage tracks logical
 bytes across missing files and destinations, counting a resumed prefix once.
@@ -26,7 +26,7 @@ volume identity, streaming CommonCrypto SHA-256 and exclusive file creation.
 3. **Approve & run** approves only the selected folder. PSync rescans and
    fills missing paths now and, optionally, on subsequent launches. Different bytes at an
    existing path trigger a warning. User files are never automatically replaced or deleted.
-4. **Scan for changes** compares without copying. **Sync now** on Overview
+4. **Verify all files** compares without copying. **Sync now** on Overview
    copies missing files for all active approved folders, including manual ones.
    **Retry sync** keeps the original run’s scope. The individual sync button on **Synced Folders**
    restricts copying to that folder. Closing the app stops the worker.
@@ -52,11 +52,18 @@ old folder only if its identity still matches.
 
 ## Reading results
 
+During checks, Overview names the active folder and shows its position among
+unpaused folders. **Show details** reveals the current location, available
+filename, file count for that location and elapsed time. Transfer progress
+appears when copying starts.
+
 The Overview summary shows the latest result and its age. Choose **Details**
 or **Review** for the full timestamp, duration, counts and activity.
 
-**Scan complete** means a read-only comparison ran. **Backup complete** means
-a sync ran and the active folders passed verification. **Verified** requires
+**All files in sync** means a fresh check matched every expected copy without
+copying anything. **Backup complete** requires at least one file copied.
+**No changes detected** uses previous results. Activity and History omit zero
+counts. **Verified** requires
 SHA-256 matches for all expected files in a nonempty source. Extra files on
 the destination are preserved. Check **Activity** for the latest details and
 **History** for earlier per-destination results. The time shown for a run
@@ -66,7 +73,7 @@ can show a previous verification time; it cannot pass a new check while offline.
 Enable completion notifications under **Settings**. The Dock badge indicates
 warnings. macOS notification settings can suppress alerts.
 
-## Interrupted copies and incremental scans
+## Interrupted copies and startup checks
 
 Retry a stopped sync with **Sync now**. For files of at least 1 MiB, PSync
 keeps a local transfer receipt when the destination supplies stable file
@@ -94,11 +101,21 @@ If that write was interrupted, check the visible file manually. PSync will
 never append to or remove it. If appropriate, move it aside and retry to
 reuse the complete stage.
 
-**Settings → Use incremental scans on launch** is off by default. It allows
-PSync to reuse saved checksums when paths, identities and metadata match.
+Under **Settings → When PSync opens**, choose:
+
+- **Check for changes** (new installations): read new and changed files and
+  reuse previous results for up to 24 hours when paths, identities and metadata match.
+- **Verify all files**: read the contents of every file in active folders.
+- **Do nothing**: skip checking and copying at startup. Folder choices are saved.
+
+Both automatic options can copy missing files for approved folders with
+startup copying enabled. Existing settings are preserved. Existing folders
+without a saved preference still use **Verify all files**.
+
+### How quick checks work
 The app still enumerates folders. **Unchanged** uses historical evidence and
 does not advance the last verification time. An edit or storage fault that
-leaves metadata unchanged can escape this check. Use **Scan for changes**
+leaves metadata unchanged can escape this check. Use **Verify all files** on Overview
 for a full read-only check at any time. In **Compare**, choose **Unchanged**
 to see saved matches for the selected destination, or **Check** for a fresh
 comparison. The first launch after 24 hours,
@@ -132,6 +149,9 @@ last verification time for each registered source and destination identity.
 Install [Blood](https://github.com/anomalyco/blood) and Xcode Command Line Tools.
 `make verify app` runs checks, tests and lint, then builds and ad-hoc signs the
 app. Override `BLOOD` if the compiler is outside `~/.blood/bin`.
+`python3 tests/startup_choices.py` checks startup preferences and approval.
+`python3 tests/startup_profile.py [PATH]` measures first, repeat and full worker
+checks with a disposable destination. Timings include process and socket overhead.
 `python3 tests/startup.py` opens short-lived app windows on a logged-in Mac
 with a temporary home and simulated local destinations. `python3 tests/volume.py PATH`
 creates a disposable directory under PATH to test copying and conflict safety.
