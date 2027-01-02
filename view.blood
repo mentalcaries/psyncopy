@@ -123,12 +123,12 @@ fn dot(mut v: ui.View<Msg>,color: u32) {
 
 fn sidebar(mut v: ui.View<Msg>,s: State) {
     let style = v.style(ui.Style {
-        bg:.Some(ui.Color.from_rgb(0xf5faff,0.66)),pad:ui.Insets { top:6.0,left:10.0,right:10.0,bottom:12.0 }
+        bg:.Some(ui.Color.from_rgb(0xf5faff,0.66)),pad:ui.Insets { top:2.0,left:10.0,right:10.0,bottom:12.0 }
         radius:23.0,glass:.Surface,border:.Some(ui.Color.from_rgb(WHITE,0.85)),border_w:1.0
         shadow_blur:12.0,shadow_dy:3.0,shadow_alpha:0.07
     })
     v.col("side",ui.Box { w:.Fixed(226.0),h:.Fill,style,gap:3.0 }) { mut v =>
-        v.row("controls",ui.Box { align:.Center,h:.Fixed(36.0) }) { mut v =>
+        v.row("controls",ui.Box { align:.Center,h:.Fixed(34.0) }) { mut v =>
             v.space()
             icon_button(mut v,"hide","sidebar.left","Hide sidebar",.Sidebar)
         }
@@ -316,10 +316,11 @@ fn draw(_id: u64,s: State,mut v: ui.View<Msg>) {
         if s.searching { v.key(.Escape,ui.Mods {},.Search) }
     }
     v.stack("app",ui.Box { w:.Fill,h:.Fill }) { mut v =>
-      v.row("window",ui.Box { style:root,h:.Fill,w:.Fill,pad:ui.Insets.all(9.0) }) { mut v =>
+      // Centre both control rows on the unified title bar's 26 pt midline.
+      v.row("window",ui.Box { style:root,h:.Fill,w:.Fill,pad:ui.Insets { top:7.0,left:9.0,right:9.0,bottom:9.0 } }) { mut v =>
         if !s.compact { sidebar(mut v,s) }
-        v.col("page",ui.Box { w:.Fill,h:.Fill,pad:ui.Insets { top:5.0,left:23.0,right:16.0,bottom:14.0 },gap:17.0 }) { mut v =>
-            v.row("toolbar",ui.Box { h:.Fixed(48.0),align:.Center,gap:10.0 }) { mut v =>
+        v.col("page",ui.Box { w:.Fill,h:.Fill,pad:ui.Insets { top:0.0,left:23.0,right:16.0,bottom:14.0 },gap:17.0 }) { mut v =>
+            v.row("toolbar",ui.Box { h:.Fixed(38.0),align:.Center,gap:10.0 }) { mut v =>
                 if s.compact {
                     v.rect("traffic",ui.Box { w:.Fixed(54.0) })
                     icon_button(mut v,"show","sidebar.left","Show sidebar",.Sidebar)

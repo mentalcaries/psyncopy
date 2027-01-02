@@ -342,6 +342,7 @@ fn shell(s: State, mut sh: ui.app.Shell<u64,Msg>) {
     sh.window_with(1,"PSync",ui.app.WindowSpec {
         theme: .Light
         kind: .Standard {
+            toolbar: .Unified { sidebar_w: if s.compact { 0.0 } else { 235.0 } }
             initial_size: ui.Size { w: 1140.0,h: 740.0 }
             min: .Some(ui.Size { w: 1010.0,h: 625.0 })
         }
