@@ -1,4 +1,15 @@
-# PSync 0.3.3 — development preview
+# PSync 0.3.4 — development preview
+
+PSync checks all selected folders before copying. The percentage tracks logical
+bytes across missing files and destinations, counting a resumed prefix once.
+Speed and time remaining estimate the copy workload; final checks may take
+longer. The bar holds at 99% during final verification. Motion respects
+Reduce Motion at launch and stops on pause or after 10 seconds without updates.
+
+Choose **Details** to see the transfer queue, search filenames (⌘F), cycle
+filters, or reveal completed copies in Finder. The final report groups results
+by source and destination. Expand existing files or the log for more detail.
+Use the toolbar arrows or ⌘[ and ⌘] to move between views during a run.
 
 Native Apple Silicon Mac app. Blood 0.0.26 implements the interface, job
 configuration and comparison policy. `mac.m` handles process management,

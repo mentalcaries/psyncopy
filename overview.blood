@@ -23,7 +23,7 @@ fn overview_title(s:State) -> str {
 }
 
 fn overview_detail(s:State) -> str {
-    if s.busy { return if s.progress.is_empty() { "Checking file contents…" } else { s.progress.clone() } }
+    if s.busy { return s.live.file.clone() }
     if s.jobs.is_empty() { return "Choose a source and its backup locations." }
     if !s.preview { return "Scan to check your backup locations." }
     let r = s.report
@@ -54,8 +54,16 @@ fn run_details(mut v:ui.View<Msg>,s:State) {
     let r = s.report
     let style = panel(mut v,WHITE,LINE,16.0)
     v.col("run",ui.Box { style,gap:7.0 }) { mut v =>
-        text(mut v,"type","$kind  ·  ${s.scanned}  ·  $time",15.0,ui.FACE_SEMIBOLD,INK)
-        lines(mut v,"${r.files} source files  ·  ${r.copied} copied  ·  ${verified_count(s)} verified  ·  ${r.pending} pending  ·  ${r.warnings} warnings",610.0,SLATE)
+        v.row("summary",ui.Box { gap:10.0,align:.Center }) { mut v =>
+            let good = outcome(s).ends_with("All copies verified")
+            let warning = r.incomplete || r.warnings > 0
+            symbol(mut v,"result",if good { "checkmark.circle" } else if warning { "exclamationmark.circle" } else { "info.circle" },23.0,if good { GREEN } else if warning { AMBER } else { BLUE })
+            v.text_box("title",if good && sync { "Backup complete" } else { overview_title(s) },.Fill,.Hug,ink(mut v,17.0,ui.FACE_SEMIBOLD,INK))
+            if !r.details.is_empty() { link(mut v,"log",if s.diagnostics { "Hide log" } else { "Show log" },.Diagnostics) }
+        }
+        caption(mut v,"type","$kind  ·  ${s.scanned}  ·  $time")
+        let copied = if sync { "${r.copied} copied  ·  ${folder_ui_size(r.copied_bytes)} transferred" } else { "${r.files} source files" }
+        lines(mut v,"$copied  ·  ${verified_count(s)} verified  ·  ${r.pending} pending  ·  ${r.warnings} warnings",610.0,SLATE)
         if r.reused > 0 { lines(mut v,"${r.reused} saved checksums reused. Run Scan for changes for fresh verification.",610.0,SLATE) }
     }
 }

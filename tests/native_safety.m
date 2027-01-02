@@ -35,6 +35,15 @@ static int unsupported(int a,const char *b,int c,const char *d,unsigned flags) {
 #undef fsync
 #undef renameatx_np
 
+int progress_sample(char *out,size_t cap,int stalled) {
+    reset_progress();
+    sample.position=1;
+    sample.planned=100;
+    sample.logical=25;
+    sample.phase=PS_PHASE_COPY;
+    return (int)format_sample(out,cap,received_ns+(stalled?11000000000ull:0));
+}
+
 static int interrupt_flush(int fd) {
     if (++flushes==2) {
         const char edit[]="independent edit";

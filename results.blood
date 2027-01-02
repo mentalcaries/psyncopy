@@ -5,6 +5,8 @@ extern service Desktop {
     fn confirm(kind:i32,name:[u8],detail:[u8]) -> i32 = "ps_confirm"
     fn rename(name:[u8],mut out:[u8]) -> u64 = "ps_rename"
     fn poll(mut text: [u8]) -> u64 = "ps_poll"
+    fn read_plan(offset:u64,mut data:[u8]) -> u64 = "ps_read_plan"
+    fn reduce_motion() -> i32 = "ps_reduce_motion"
     fn pause(paused: i32) = "ps_pause"
     fn open(path: [u8]) -> i32 = "ps_open"
     fn notify(text: [u8]) = "ps_notify"
@@ -45,16 +47,6 @@ fn verified_count(s: State) -> u64 {
         for d in x.destinations { n += d.verified }
     }
     n
-}
-
-// The worker sends a percentage only when it has a known byte count.
-fn progress_fraction(label: str) -> Option<f32> {
-    for token in label.split(" ") {
-        if token.len() <= 1 || !token.ends_with("%") { continue }
-        let .Ok(value) = try std.num.parse_f64(token[0..token.len()-1]) else { continue }
-        if value >= 0.0 && value <= 100.0 { return .Some((value/100.0).to_f32()) }
-    }
-    .None
 }
 
 fn scan_age(s:State) -> str {
@@ -228,6 +220,9 @@ fn save_history(mut s:State) needs { std.sys.Fs } {
 
 fn finish(mut s: State,interrupted: str) needs { std.sys.Fs, std.sys.Clock, Desktop } {
     s.busy = false
+    s.queue.clear()
+    s.outcomes.clear()
+    s.offset = 0
     s.paused = false
     s.now = std.sys.Clock.now()
     s.checked_at = s.now
@@ -243,7 +238,7 @@ fn finish(mut s: State,interrupted: str) needs { std.sys.Fs, std.sys.Clock, Desk
     refresh_storage(mut s)
     let errors = if !s.preview || s.report.incomplete { std.num.max(s.report.warnings,1) } else { s.report.warnings }
     Desktop.badge(std.num.min(errors,999).to_i32())
-    if s.compare_after && s.preview { s.page = 6 }
+    if s.compare_after && s.preview && s.page == 0 { navigate(mut s,6) }
     s.compare_after = false
 }
 
@@ -251,7 +246,13 @@ fn tick(mut s: State) needs { Mac, Desktop, std.sys.Fs, std.sys.Clock } {
     if !s.busy { return }
     let b = Vec.filled<u8>(4096,0)
     let n = Desktop.poll(mut b.items.slice_mut(0,4096))
-    if n > 0 && n <= b.len() { s.progress = std.text.from_utf8(b.slice(0,n)) ?? "Checking files…" }
+    if n > 0 && n <= b.len() {
+        let data = std.text.from_utf8(b.slice(0,n)) ?? ""
+        if (try std.json.decode<Live>(data)) is .Ok(live) {
+            s.live = live.clone()
+            load_activity(mut s)
+        }
+    }
     let status = Mac.status()
     if status == 1 { return }
     if status != 0 {

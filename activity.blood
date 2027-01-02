@@ -1,0 +1,218 @@
+namespace psync
+
+const ACTIVITY_FILTERS:[str;4] = ["All files","Transfers","Needs review","Unchanged"]
+
+fn destination_label(path:str) -> str {
+    let volume = location(path)
+    let leaf = std.path.file_name(path) ?? volume.clone()
+    if volume == "This Mac" || volume == leaf { return leaf.clone() }
+    "$volume / $leaf"
+}
+
+fn reveal_file(mut s:State,i:u64,k:u64,rel:str) needs { Mac,Desktop,std.sys.Fs } {
+    if i >= s.jobs.len() || k >= s.jobs[i].targets.len() { return }
+    let root = s.jobs[i].targets[k]
+    s.note = "File unavailable or location changed."
+    let fd = Mac.pin(root.path,root.id)
+    if fd < 0 { return }
+    defer Mac.unpin(fd)
+    let path = std.path.join(root.path,rel)
+    let .Ok(st) = try std.sys.Fs.stat(path) else { return }
+    if st.kind is .File && Mac.contained(fd,rel,st.inode) == 1 && Desktop.open(path) == 1 { s.note = "" }
+}
+
+fn activity_icon(path:str) -> str {
+    let file = std.text.ascii_lower_str(path)
+    for ext in [".mp4",".mov",".m4v",".avi",".mkv"] { if file.ends_with(ext) { return "film" } }
+    for ext in [".jpg",".jpeg",".png",".nef",".dng",".heic",".arw",".tiff",".cr3"] {
+        if file.ends_with(ext) { return "photo" }
+    }
+    if file.ends_with(".zip") { return "doc.zipper" }
+    if file.ends_with(".mp3") || file.ends_with(".wav") { return "music.note" }
+    "doc.text"
+}
+
+fn shortened(value:str,limit:u64) -> str {
+    if value.len() <= limit { return value.clone() }
+    let a = value.floor_char_boundary(limit*2/3)
+    let b = value.floor_char_boundary(value.len()-limit/3)
+    "${value[0..a]}…${value[b..value.len()]}"
+}
+
+fn live_status(s:State,n:u64) -> str {
+    if n < s.outcomes.len() {
+        if s.outcomes[n] == 1 { return "Copied" }
+        if s.outcomes[n] == 2 { return "Failed" }
+    }
+    if n < s.live.completed { return "Checking" }
+    if n+1 != s.live.position { return "Waiting" }
+    if s.paused { return "Paused" }
+    if s.live.stalled { return "Waiting for drive" }
+    if s.live.flags == 1 { return "Checking" }
+    return transfer_phase(s)
+}
+
+fn issue_row(status:str) -> bool {
+    status == "Failed" || status == "Different" || status == "Missing"
+}
+
+fn activity_matches(s:State,rel:str,status:str,transfer:bool) -> bool {
+    if s.scope == 1 && !transfer { return false }
+    if s.scope == 2 && !issue_row(status) { return false }
+    if s.scope == 3 && status != "Unchanged" { return false }
+    s.term.is_empty() || std.text.lower(rel).contains(std.text.lower(s.term.trim()))
+}
+
+struct ActivityItem { job:u64, target:u64, rel:str, size:u64, status:str }
+struct ActivityPage { count:u64 = 0, hidden:u64 = 0, rows:Vec<ActivityItem> = [] }
+
+fn visible_item(mut page:ActivityPage,offset:u64) -> bool {
+    page.count += 1
+    page.count > offset && page.rows.len() < 30
+}
+
+fn activity_page(s:State) -> ActivityPage {
+    let page = ActivityPage {}
+    if s.busy {
+        // The common case touches only one page even on a very large import.
+        if s.term.is_empty() && s.scope < 2 {
+            page.count = s.queue.len()
+            for n in std.num.min(s.offset,page.count)..std.num.min(s.offset+30,page.count) {
+                let t = s.queue[n]
+                page.rows.push(ActivityItem { job:t.job,target:t.target,rel:t.rel.clone(),size:t.size,status:live_status(s,n) })
+            }
+        } else {
+            for n in 0..s.queue.len() {
+                let t = s.queue[n]
+                let label = live_status(s,n)
+                if activity_matches(s,t.rel,label,true) && visible_item(mut page,s.offset) {
+                    page.rows.push(ActivityItem { job:t.job,target:t.target,rel:t.rel.clone(),size:t.size,status:label })
+                }
+            }
+        }
+        return move page
+    }
+    for pass in 0..2u64 {
+        for i in 0..s.report.summaries.len() {
+            let summary = s.report.summaries[i]
+            for k in 0..summary.destinations.len() {
+                for row in summary.destinations[k].rows {
+                    if issue_row(row.status) != (pass == 0) { continue }
+                    if !activity_matches(s,row.rel,row.status,row.added || row.status == "Failed") { continue }
+                    if !row.added && (row.status == "Identical" || row.status == "Unchanged") && s.scope == 0 && s.term.is_empty() {
+                        page.hidden += 1
+                        if !s.existing { continue }
+                    }
+                    if !visible_item(mut page,s.offset) { continue }
+                    let label = if row.status == "Identical" { "Verified" } else { row.status.clone() }
+                    page.rows.push(ActivityItem { job:i,target:k,rel:row.rel.clone(),size:row.size,status:label })
+                }
+            }
+        }
+    }
+    move page
+}
+
+fn file_entry(mut v:ui.View<Msg>,row:ActivityItem,n:u64) {
+    let status = row.status
+    let name = std.path.file_name(row.rel) ?? row.rel.clone()
+    let good = status == "Verified"
+    let active = status == "Copying" || status == "Resuming" || status == "Verifying" || status == "Checking"
+    let color = if good { GREEN } else if issue_row(status) { AMBER } else if active { BLUE } else { SLATE }
+    let mark = if good { "checkmark.circle" } else if issue_row(status) { "exclamationmark.circle" }
+        else if active { "arrow.triangle.2.circlepath" } else if status == "Copied" { "checkmark" } else { "clock" }
+    let style = v.style(ui.Style { bg:.Some(rgb(if active { 0xedf6ff } else { WHITE })) })
+    v.row("item$n",ui.Box { style,align:.Center,gap:12.0,pad:ui.Insets.xy(18.0,12.0) }) { mut v =>
+        symbol(mut v,"file",activity_icon(name),24.0,SLATE)
+        v.col("description",ui.Box { w:.Fill,gap:3.0 }) { mut v =>
+            v.text_box("name",shortened(name,42),.Fill,.Hug,ink(mut v,14.0,ui.FACE_MEDIUM,INK))
+            if row.rel != name {
+                v.text_box("parent",shortened(row.rel[0..row.rel.len()-name.len()-1].clone(),45),.Fill,.Hug,ink(mut v,12.0,ui.FACE_REGULAR,SLATE))
+            }
+        }
+        let size = if row.size < 1000 { "${row.size} B" } else { folder_ui_size(row.size) }
+        v.text_box("size",size,.Fixed(85.0),.Hug,ink(mut v,13.0,ui.FACE_REGULAR,SLATE))
+        v.row("state",ui.Box { w:.Fixed(149.0),gap:6.0,align:.Center }) { mut v =>
+            symbol(mut v,"mark",mark,17.0,color)
+            text(mut v,"status",status,13.0,ui.FACE_MEDIUM,color)
+        }
+        if good || status == "Copied" || status == "Unchanged" || status == "Different" || status == "Destination only" {
+            icon_button(mut v,"reveal","folder","Reveal ${row.rel} in Finder",.Reveal(row.job,row.target,row.rel.clone()))
+        } else { v.rect("space",ui.Box { w:.Fixed(32.0) }) }
+    }
+}
+
+fn activity_tools(mut v:ui.View<Msg>,s:State) {
+    v.row("tools",ui.Box { align:.Center,gap:9.0 }) { mut v =>
+        text(mut v,"files","Files",17.0,ui.FACE_SEMIBOLD,INK)
+        v.space()
+        if s.finding {
+            let field = panel(mut v,WHITE,LINE,7.0)
+            v.field("find","Search files",s.term,ui.FieldSpec { w:.Fixed(186.0),h:.Fixed(32.0),style:field },|move q| { Msg.ActivityQuery(move q) })
+        }
+        icon_button(mut v,"search",if s.finding { "xmark.circle" } else { "magnifyingglass" },"Search files",.FindActivity)
+        action(mut v,"filter",ACTIVITY_FILTERS[s.scope],"line.3.horizontal.decrease.circle",false,.ActivityFilter)
+    }
+}
+
+fn activity_report(mut v:ui.View<Msg>,s:State) {
+    if s.busy { progress_panel(mut v,s) }
+    else if s.preview {
+        run_details(mut v,s)
+        if s.diagnostics {
+            let total = s.report.details.len()
+            let end = std.num.min(s.offset+30,total)
+            if total > 30 { cmp_pager(mut v,s.offset,end,total) }
+            let style = panel(mut v,WHITE,LINE,15.0)
+            v.col("details",ui.Box { style,gap:8.0 }) { mut v =>
+                for n in s.offset..end {
+                    v.col("event$n",ui.Box {}) { mut v =>
+                        lines(mut v,s.report.details[n],610.0,if s.report.details[n].starts_with("Review") { AMBER } else { SLATE })
+                    }
+                }
+            }
+            return
+        }
+    } else {
+        caption(mut v,"empty",if s.completion.is_empty() { "Run a scan to see results." } else { s.completion.clone() })
+        return
+    }
+    if s.busy && (s.queue.is_empty() || s.live.length == 0 || s.outcomes.len() < s.live.completed) {
+        if s.live.position > 0 { caption(mut v,"unavailable","Live file details unavailable. The report will appear when the backup finishes.") }
+        return
+    }
+    activity_tools(mut v,s)
+    let page = activity_page(s)
+    if page.count > 30 || s.offset > 0 { cmp_pager(mut v,s.offset,std.num.min(page.count,s.offset+30),page.count) }
+    if page.count == 0 && page.hidden == 0 { caption(mut v,"empty","No files match this view.") }
+    let start:u64 = 0
+    while start < page.rows.len() {
+        let first = page.rows[start]
+        let end = start+1
+        while end < page.rows.len() && page.rows[end].job == first.job && page.rows[end].target == first.target { end += 1 }
+        let j = s.jobs[first.job]
+        let path = j.targets[first.target].path
+        let target = destination_label(path)
+        v.row("group$start",ui.Box { gap:10.0,align:.Center }) { mut v =>
+            text(mut v,"from",shortened(job_name(j),28),15.0,ui.FACE_SEMIBOLD,INK)
+            symbol(mut v,"arrow","arrow.right",16.0,SLATE)
+            text(mut v,"to",shortened(target,32),15.0,ui.FACE_SEMIBOLD,INK)
+        }
+        let style = panel(mut v,WHITE,LINE,0.0)
+        v.col("list$start",ui.Box { style }) { mut v =>
+            v.row("columns",ui.Box { align:.Center,gap:12.0,pad:ui.Insets.xy(18.0,10.0) }) { mut v =>
+                let head = ink(mut v,12.0,ui.FACE_MEDIUM,SLATE)
+                v.text_box("name","File",.Fill,.Hug,head)
+                v.text_box("size","Size",.Fixed(85.0),.Hug,head)
+                v.text_box("status","Status",.Fixed(149.0),.Hug,head)
+                v.rect("pad",ui.Box { w:.Fixed(32.0) })
+            }
+            for n in start..end {
+                ui.kit.divider_h(mut v,"separator$n",.Light)
+                file_entry(mut v,page.rows[n],n)
+            }
+        }
+        start = end
+    }
+    if page.hidden > 0 { link(mut v,"existing",if s.existing { "Hide existing files" } else { "Show existing files (${page.hidden})" },.ShowExisting) }
+}

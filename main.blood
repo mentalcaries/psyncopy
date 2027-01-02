@@ -7,6 +7,8 @@ enum Msg {
     Open(u64,u64), OpenAll(u64), Pair(u64,u64), Compare(u64), Check(u64), Run(u64),
     More(u64), Expand(u64), Target(u64), Filter(u64), Search, Query(str), Sidebar, Age,
     Notify, Incremental, Retry, Disk(u64), Previous, Past(u64), PairCompare(u64,u64)
+    Travel(bool), FindActivity, ActivityQuery(str), ActivityFilter, ShowExisting, Diagnostics, Reveal(u64,u64,str)
+    Animate
 }
 
 struct State {
@@ -24,7 +26,18 @@ struct State {
     preview: bool = false
     note: str = ""
     completion: str = ""
-    progress: str = ""
+    live:Live = Live {}
+    queue:Vec<Transfer> = []
+    outcomes:Vec<u8> = []
+    frame:u64 = 0
+    reduced:bool = false
+    back:Vec<Route> = []
+    forward:Vec<Route> = []
+    finding:bool = false
+    term:str = ""
+    scope:u64 = 0
+    existing:bool = false
+    diagnostics:bool = false
     paused: bool = false
     stopping: bool = false
     started: u64 = 0
@@ -78,7 +91,11 @@ fn begin(mut s: State, mode: i32) needs { Mac, std.sys.Clock } {
     s.started = std.sys.Clock.now()
     s.paused = false
     s.stopping = false
-    s.progress = ""
+    s.live = Live {}
+    s.queue.clear()
+    s.outcomes.clear()
+    s.frame = 0
+    reset_activity(mut s)
     s.completion = ""
     s.query = ""
     s.searching = false
@@ -87,7 +104,7 @@ fn begin(mut s: State, mode: i32) needs { Mac, std.sys.Clock } {
     s.preview = false
     s.report = Report {}
     s.offset = 0
-    s.page = 0
+    navigate(mut s,0)
     s.note = if s.busy {
         if mode == 0 { "Comparing files" } else { "Checking synced folders" }
     } else { "Could not start the scan." }
@@ -111,6 +128,9 @@ fn reset_form(mut s: State) {
 }
 
 fn invalidate(mut s: State) {
+    s.back.clear()
+    s.forward.clear()
+    reset_activity(mut s)
     s.preview = false
     s.report = Report {}
     s.completion = ""
@@ -134,7 +154,13 @@ priv fn finder(mut s: State,i: u64,source: bool,all: bool,k: Option<u64>) needs 
 }
 
 fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui.desktop.Host, std.sys.Fs, std.sys.Clock } {
-    if s.busy && !(m is .Tick) && !(m is .Stop) && !(m is .Quit) && !(m is .Pause) { return }
+    if s.busy {
+        if m is .Page(i) {
+            if i == 1 || i == 6 { return }
+        } else if !(m is .Tick | .Animate | .Stop | .Quit | .Pause | .Travel(_) | .Sidebar | .Expand(_) |
+            .Search | .Query(_) | .ActivityQuery(_) | .FindActivity | .ActivityFilter | .Next | .Back |
+            .Disk(_) | .Previous | .Reveal(_,_,_) | .Open(_,_) | .OpenAll(_) | .ShowExisting) { return }
+    }
     if s.editing.is_some() && !(m is .Clear | .Quit | .Pick(_) | .Drop(_) | .Manual | .Save) { return }
     if s.blocked.is_some() && !(m is .Clear | .Quit | .Pick(_)) {
         s.note = "Choose a valid folder or cancel this edit before continuing."
@@ -163,6 +189,14 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
             Desktop.pause(if s.paused { 1 } else { 0 })
         }
         .Tick => tick(mut s)
+        .Animate => { if s.busy && !s.paused && !s.live.stalled { s.frame = std.sys.Clock.now()-s.started } }
+        .Travel(forward) => travel(mut s,forward)
+        .FindActivity => { s.finding = !s.finding; s.term = ""; s.offset = 0 }
+        .ActivityQuery(q) => { s.term = q.clone(); s.offset = 0 }
+        .ActivityFilter => { s.scope = (s.scope+1)%4; s.offset = 0 }
+        .ShowExisting => { s.existing = !s.existing; s.offset = 0 }
+        .Diagnostics => { s.diagnostics = !s.diagnostics; s.offset = 0 }
+        .Reveal(i,k,rel) => reveal_file(mut s,i,k,rel)
         .Age => s.now = std.sys.Clock.now()
         .Sidebar => s.compact = !s.compact
         .Expand(i) => toggle_folder(mut s,i)
@@ -170,13 +204,9 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
         .Query(q) => s.query = q.clone()
         .Page(i) => {
             reset_form(mut s)
-            s.query = ""
-            s.searching = false
             s.now = std.sys.Clock.now()
-            s.page = i
+            navigate(mut s,i)
             if i == 7 { s.selected = s.jobs.len() }
-            s.offset = 0
-            s.note = ""
         }
         .Next => s.offset += 30
         .Back => { if s.offset >= 30 { s.offset -= 30 } }
@@ -189,8 +219,9 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
         .Disk(n) => {
             if n >= s.storage.len() { return }
             reset_form(mut s)
+            if s.page == 10 && s.disk != n { remember(mut s) }
+            navigate(mut s,10)
             s.disk = n
-            s.page = 10
             s.expanded = false
             s.offset = 0
             s.note = ""
@@ -203,13 +234,13 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
         }
         .PairCompare(i,k) => {
             if i >= s.jobs.len() || k >= s.jobs[i].targets.len() { return }
+            if s.preview { navigate(mut s,6) }
             s.selected = i
             s.target = k
             s.offset = 0
             s.filter = 0
             s.note = ""
             if !s.preview { begin(mut s,0); s.compare_after = true }
-            else { s.page = 6 }
         }
         .Open(i,k) => {
             if k == 0 { finder(mut s,i,true,false,.None) }
@@ -222,6 +253,7 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
         .Filter(i) => { s.filter = i; s.offset = 0 }
         .Compare(i) | .Check(i) => {
             if i >= s.jobs.len() { return }
+            if s.preview && !(m is .Check(_)) { navigate(mut s,6) }
             s.selected = i
             if !(m is .Check(_)) { s.target = 0 }
             s.filter = 0
@@ -230,7 +262,7 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
             if (m is .Check(_)) || !s.preview {
                 begin(mut s,0)
                 s.compare_after = true
-            } else { s.page = 6 }
+            }
         }
         .Run(i) => {
             if i < s.jobs.len() && s.jobs[i].approved && !(s.jobs[i].suspended ?? false) {
@@ -317,12 +349,17 @@ fn shell(s: State, mut sh: ui.app.Shell<u64,Msg>) {
     })
     sh.on_close(.Quit)
     sh.on_quit(.Quit)
-    if s.busy { sh.every("worker",std.time.millis(400),.Tick) }
+    if s.busy {
+        sh.every("worker",std.time.millis(100),.Tick)
+        if !s.paused && !s.reduced && !s.live.stalled && (s.page == 0 || s.page == 2) {
+            sh.every("motion",std.time.millis(40),.Animate)
+        }
+    }
     else if (s.page == 0 || s.page == 4) && s.preview { sh.every("age",std.time.millis(30000),.Age) }
 }
 
 fn launch(dir: str, jobs: Vec<Job>) -> u8 needs { Mac, Desktop, std.sys.Clock, std.sys.Fs, ui.WindowHost, ui.desktop.Host } {
-    let s = State { dir: dir.clone(), jobs: jobs.clone(), bundle: info(0) }
+    let s = State { dir: dir.clone(), jobs: jobs.clone(), bundle: info(0),reduced:Desktop.reduce_motion()!=0 }
     let prefs = std.sys.Fs.read_text("$dir/disclosure.json") ?? "{}"
     if (try std.json.decode<Map<str,bool>>(prefs)) is .Ok(d) { s.disclosure = d.clone() }
     s.notifications = (std.sys.Fs.read_text("$dir/notifications") ?? "off") == "on"

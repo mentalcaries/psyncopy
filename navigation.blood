@@ -1,0 +1,95 @@
+namespace psync
+
+struct Route {
+    page:u64, selected:u64, target:u64, filter:u64, offset:u64, disk_name:str
+    query:str, searching:bool, expanded:bool
+    term:str, scope:u64, finding:bool, existing:bool, diagnostics:bool, started:u64, busy:bool
+}
+
+fn current_route(s:State) -> Route {
+    Route { page:s.page,selected:s.selected,target:s.target,filter:s.filter,offset:s.offset,
+        disk_name:if s.disk<s.storage.len() { s.storage[s.disk].path.clone() } else { "" },
+        query:s.query.clone(), searching:s.searching,expanded:s.expanded,
+        term:s.term.clone(),scope:s.scope,finding:s.finding,existing:s.existing,diagnostics:s.diagnostics,started:s.started,busy:s.busy }
+}
+
+fn reset_activity(mut s:State) {
+    s.term = ""
+    s.scope = 0
+    s.finding = false
+    s.existing = false
+    s.diagnostics = false
+}
+
+fn remember(mut s:State) {
+    if s.page != 1 {
+        if s.back.len() >= 50 { let _ = s.back.remove(0) ?? { return } }
+        s.back.push(current_route(s))
+    }
+    s.forward.clear()
+}
+
+fn navigate(mut s:State,page:u64) {
+    if page != s.page { remember(mut s) }
+    s.page = page
+    s.offset = 0
+    s.query = ""
+    s.searching = false
+    if !s.busy { s.note = "" }
+}
+
+fn travel(mut s:State,forward:bool) {
+    if s.page == 1 || s.editing.is_some() { return }
+    while true {
+        let route = if forward {
+            if s.forward.is_empty() { return }
+            s.forward.remove(s.forward.len()-1) ?? { return }
+        } else {
+            if s.back.is_empty() { return }
+            s.back.remove(s.back.len()-1) ?? { return }
+        }
+        if route.page == 6 && (!s.preview || route.selected >= s.jobs.len() ||
+            route.target >= s.jobs[route.selected].targets.len()) { continue }
+        let disk = s.disk
+        if route.page == 10 {
+            disk = s.storage.len()
+            for i in 0..s.storage.len() { if s.storage[i].path == route.disk_name { disk = i; break } }
+            if disk == s.storage.len() { continue }
+        }
+        let old = current_route(s)
+        if forward { s.back.push(move old) } else { s.forward.push(move old) }
+        s.page = route.page
+        s.disk = disk
+        s.expanded = route.expanded
+        s.selected = route.selected
+        s.target = route.target
+        s.filter = route.filter
+        s.offset = if route.started == s.started && route.busy == s.busy { route.offset } else { 0 }
+        s.searching = route.searching
+        s.query = route.query.clone()
+        s.term = route.term.clone()
+        s.finding = route.finding
+        s.scope = route.scope
+        s.existing = route.existing
+        s.diagnostics = route.diagnostics && route.started == s.started
+        if !s.busy { s.note = "" }
+        return
+    }
+}
+
+fn navigation_controls(mut v:ui.View<Msg>,s:State) {
+    let style = v.style(ui.Style { radius:19.0,glass:.Pill,bg:.Some(ui.Color.from_rgb(WHITE,0.8)),
+        border:.Some(rgb(WHITE)),border_w:1.0,shadow_blur:5.0,shadow_dy:2.0,shadow_alpha:0.07 })
+    v.row("navigation",ui.Box { w:.Hug,align:.Center,style,pad:ui.Insets.all(3.0) }) { mut v =>
+        for i in 0..2u64 {
+            let icon = if i == 0 { "chevron.left" } else { "chevron.right" }
+            if (i == 0 && !s.back.is_empty()) || (i == 1 && !s.forward.is_empty()) {
+                icon_button(mut v,"go$i",icon,if i == 0 { "Back" } else { "Forward" },.Travel(i == 1))
+            } else {
+                v.row("disabled$i",ui.Box { w:.Fixed(32.0),h:.Fixed(32.0),align:.Center,justify:.Center }) { mut v =>
+                    symbol(mut v,"icon",icon,21.0,0xafb8c4)
+                }
+            }
+        }
+    }
+}
