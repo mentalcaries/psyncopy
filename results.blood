@@ -256,7 +256,7 @@ fn tick(mut s: State) needs { Mac, Desktop, std.sys.Fs, std.sys.Clock } {
     let status = Mac.status()
     if status == 1 { return }
     if status != 0 {
-        finish(mut s,if s.stopping { "Cancelled" } else { "Operation failed" })
+        finish(mut s,if s.quitting { "Interrupted on quit" } else if s.stopping { "Cancelled" } else { "Operation failed" })
         if s.mode != 0 { s.note = "Check destinations for partial files before retrying. Run a new scan to compare." }
         return
     }

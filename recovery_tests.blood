@@ -1,0 +1,46 @@
+namespace psync
+
+test "Unchanged is neutral and separate from freshly verified Identical files" {
+    assert cmp_kind("Unchanged") == 6 && cmp_kind("UNCHANGED") == 6
+    assert cmp_color(6) == SLATE && cmp_color(3) == GREEN
+    let rows: Vec<Comparison> = [
+        Comparison { rel:"a",status:"Unchanged" },
+        Comparison { rel:"b",status:"Missing" },
+        Comparison { rel:"c",status:"Identical",added:true },
+        Comparison { rel:"d",status:"Failed" },
+        Comparison { rel:"e",status:"Different" },
+        Comparison { rel:"f",status:"Unchanged" },
+        Comparison { rel:"g",status:"Destination only" }
+    ]
+    let all = cmp_selection(rows,0)
+    assert all.matched.len() == rows.len()
+    for i in 0..rows.len() { assert all.matched[i] == i }
+    let cached = cmp_selection(rows,6)
+    let expected: [u64;7] = [7,1,1,1,1,1,2]
+    for i in 0..7 {
+        assert all.counts[i] == expected[i] && cached.counts[i] == expected[i]
+    }
+    assert cached.matched.len() == 2
+    assert cached.matched[0] == 0 && cached.matched[1] == 5
+    let verified = cmp_selection(rows,3)
+    assert verified.matched.len() == 1 && verified.matched[0] == 2
+}
+
+test "Unchanged selection spans pages and follows the selected destination" {
+    let rows: Vec<Comparison> = []
+    for i in 0..(CMP_PAGE+1) {
+        rows.push(Comparison { rel:"new$i",status:"Identical" })
+        rows.push(Comparison { rel:"old$i",status:"Unchanged" })
+    }
+    let cached = cmp_selection(rows,6)
+    assert cached.counts[6] == CMP_PAGE+1 && cached.matched.len() == CMP_PAGE+1
+    for i in 0..cached.matched.len() { assert cached.matched[i] == 2*i+1 }
+    let other = cmp_selection([Comparison { rel:"old0",status:"Identical" }],6)
+    assert other.matched.is_empty() && other.counts[6] == 0
+    assert other.counts[0] == 1 && other.counts[3] == 1
+    let empty = cmp_selection([],6)
+    assert empty.matched.is_empty()
+    for i in 0..7 { assert empty.counts[i] == 0 }
+    let again = cmp_selection(rows,6)
+    assert again.matched[CMP_PAGE] == 2*CMP_PAGE+1
+}

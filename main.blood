@@ -40,6 +40,7 @@ struct State {
     diagnostics:bool = false
     paused: bool = false
     stopping: bool = false
+    quitting: bool = false
     started: u64 = 0
     duration: u64 = 0
     mode: u64 = 0
@@ -169,6 +170,7 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
     match m {
         .Quit => {
             if s.busy {
+                s.quitting = !s.stopping
                 s.stopping = true
                 Mac.stop()
                 tick(mut s)
@@ -180,7 +182,7 @@ fn handle(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, Desktop, ui
             if s.mode != 0 && Desktop.confirm(1,"","") != 1 { return }
             s.stopping = true
             s.paused = false
-            Mac.stop()
+            Mac.cancel(s.dir)
             s.note = "Stopping…"
         }
         .Pause => {

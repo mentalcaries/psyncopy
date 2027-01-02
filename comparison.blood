@@ -2,15 +2,29 @@ namespace psync
 
 const CMP_PAGE: u64 = 30
 const CMP_RED: u32 = 0xb42318
-const CMP_FILTERS: [str;6] = ["All","Missing","Different","Identical","Destination only","Failed"]
+const CMP_FILTERS: [str;7] = ["All","Missing","Different","Identical","Destination only","Failed","Unchanged"]
+
+struct Selection { counts:[u64;7] = [0,0,0,0,0,0,0], matched:Vec<u64> = [] }
+
+fn cmp_selection(rows:Vec<Comparison>,filter:u64) -> Selection {
+    let result = Selection {}
+    for i in 0..rows.len() {
+        let kind = cmp_kind(rows[i].status)
+        result.counts[0] += 1
+        if kind > 0 { result.counts[kind] += 1 }
+        if filter == 0 || kind == filter { result.matched.push(i) }
+    }
+    move result
+}
 
 fn cmp_kind(status: str) -> u64 {
     let s = std.text.ascii_lower_str(status)
     if s == "missing" { return 1 }
     if s == "different" { return 2 }
     if s == "identical" { return 3 }
-    if s == "destination only" { return 4 }
+    if s == "destination only" || s == "review partial" { return 4 }
     if s == "failed" { return 5 }
+    if s == "unchanged" { return 6 }
     0
 }
 
@@ -21,6 +35,7 @@ fn cmp_color(kind: u64) -> u32 {
         3 => GREEN
         4 => SLATE
         5 => CMP_RED
+        6 => SLATE
         _ => INK
     }
 }
@@ -32,6 +47,7 @@ fn cmp_icon(kind: u64) -> str {
         3 => "checkmark.circle"
         4 => "plus.circle"
         5 => "xmark.circle"
+        6 => "clock"
         _ => "circle"
     }
 }
@@ -44,7 +60,7 @@ fn cmp_chip(mut v: ui.View<Msg>, key: str, label: str, active: bool, msg: Msg) {
         border: .Some(rgb(if active { BLUE } else { LINE }))
         border_w: 1.0, radius: 15.0, pad: ui.Insets.xy(11.0,5.0)
     })
-    v.row(key, ui.Box { h:.Hug, style, align:.Center, gap:6.0 }) { mut v =>
+    v.row(key, ui.Box { w:.Hug,h:.Hug, style, align:.Center, gap:6.0 }) { mut v =>
         v.on_click(msg.clone())
         text(mut v,"label",label,12.0,ui.FACE_MEDIUM,if active { WHITE } else { 0x31455e })
     }
@@ -120,7 +136,7 @@ fn comparison(mut v: ui.View<Msg>, s: State) {
         else if d.online { "Online · Comparison incomplete" }
         else if d.complete { "Offline · Last comparison complete" }
         else { "Offline · Comparison incomplete" }
-    let state_color = if !d.online || !d.complete { AMBER } else { GREEN }
+    let state_color = if !d.online || !d.complete { AMBER } else if d.cached > 0 { SLATE } else { GREEN }
     let vol = location(target.path)
     let folder = std.path.file_name(target.path) ?? ""
     let dest_title = if folder.is_empty() || folder == vol { vol } else { "$vol  ·  $folder" }
@@ -148,21 +164,17 @@ fn comparison(mut v: ui.View<Msg>, s: State) {
         }
     }
     let rows = d.rows
-    let active = if s.filter < 6 { s.filter } else { 0 }
-    let counts: [u64;6] = [0,0,0,0,0,0]
-    let matched: Vec<u64> = []
-    for i in 0..rows.len() {
-        let k = cmp_kind(rows[i].status)
-        counts[0] += 1
-        if k > 0 && k < 6 { counts[k] += 1 }
-        if active == 0 || k == active { matched.push(i) }
-    }
-    v.row("filters", ui.Box { align:.Center, gap:8.0 }) { mut v =>
-        for i in 0..6 {
-            cmp_chip(mut v,"filter$i","${CMP_FILTERS[i]}  ${counts[i]}",i == active,.Filter(i))
+    let active = if s.filter < CMP_FILTERS.len() { s.filter } else { 0 }
+    let selection = cmp_selection(rows,active)
+    let matched = selection.matched
+    for group in 0..2u64 {
+        v.row("filters$group", ui.Box { align:.Center, gap:8.0 }) { mut v =>
+            for i in (group*4)..std.num.min(group*4+4,CMP_FILTERS.len()) {
+                cmp_chip(mut v,"filter$i","${CMP_FILTERS[i]}  ${selection.counts[i]}",i == active,.Filter(i))
+            }
         }
     }
-    caption(mut v,"filterhelp",if d.cached > 0 { "${d.cached} unchanged using saved checksums. Choose Check for full verification." } else { "Relative paths inside the source and destination. Existing files are never replaced." })
+    caption(mut v,"filterhelp",if active == 6 || d.cached > 0 { "Unchanged uses saved checksums. Choose Check to verify file contents again." } else { "Relative paths inside the source and destination. Existing files are never replaced." })
     if rows.is_empty() {
         caption(mut v,"empty","No files have been compared at this destination yet.")
         return
